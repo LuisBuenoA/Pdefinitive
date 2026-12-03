@@ -18,7 +18,7 @@ const MAX_PAGES_IN_DOM = 10;
 
 test('CA1: opens the multi-page fixture and paints the first page', async ({ page }, info) => {
   await page.goto('/');
-  await expect(page.getByText('Abre un PDF para empezar.')).toBeVisible();
+  await expect(page.getByText('Suelta aquí un PDF')).toBeVisible();
   const engineReady = await waitEngine(page);
   await openPdf(page, join(FIXTURES, 'varias-paginas.pdf'));
   await waitPainted(page, 1);

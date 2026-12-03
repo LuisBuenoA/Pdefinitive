@@ -16,12 +16,13 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+# Instancia única en Windows y Linux (spec 001, F-01). Apache-2.0 OR MIT.
+tauri-plugin-single-instance = "2.5"
 # Ya están en el árbol de Tauri: no añaden ningún crate nuevo.
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
-
-[dev-dependencies]
 serde_json = "1"
+dunce = "1"
 
 [profile.release]
 strip = true

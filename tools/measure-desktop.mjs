@@ -17,8 +17,8 @@
 //   petición de red (Network.requestWillBeSent de la página y del Worker): falla ante un origen no
 //   local. Comprueba también que WebView2 guarda sus datos en la carpeta del identifier de
 //   tauri.conf.json.
-// Al final de cada fase mata el árbol de procesos y comprueba que no queda nada.
-import { execFileSync, spawn } from 'node:child_process';
+// Al final de cada fase mata el árbol de procesos y comprueba que no queda nada. La app guarda sus
+// recientes y ajustes en una carpeta temporal (`PDEFINITIVE_DATA_DIR`), no en la del usuario.
 import {
   copyFileSync,
   existsSync,
@@ -31,12 +31,20 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { killTree } from './with-timeout.mjs';
+import {
+  APP_URL,
+  CdpClient,
+  PORT,
+  ROOT,
+  launch as launchApp,
+  processTree,
+  shutdown,
+  sleep,
+  waitForCdp,
+} from './cdp.mjs';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 const option = (name, fallback) => {
   const i = args.indexOf(name);
@@ -46,7 +54,6 @@ const mode = option('--mode', 'release');
 const phase = option('--phase', 'all');
 const pdf = resolve(option('--pdf', join(ROOT, 'corpus', 'derivado', 'pdf-cervantes-mil-paginas.pdf')));
 const output = resolve(ROOT, option('--output', `.arnes/h0-desktop-${mode}.json`));
-const PORT = 9333;
 const MAX_PAGES_IN_DOM = 10;
 // RNF-03 (brief.md).
 const REST_MAX_MB = 400;
@@ -58,35 +65,6 @@ const YELLOW = { r: 255, g: 220, b: 0, opacity: 0.5 };
 // CA5: lo único que puede pedir la app. Tauri sirve la interfaz en tauri.localhost y el IPC va por
 // ipc.localhost; data: y blob: no salen del proceso.
 const LOCAL_ORIGIN = /^(data:|blob:|about:)|^https?:\/\/(tauri|ipc)\.localhost(\/|:|$)/;
-
-function processTree(root) {
-  const json = execFileSync(
-    'powershell.exe',
-    [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      // La línea de órdenes solo hace falta en WebView2 (su --type): la de otros procesos del sistema
-      // puede traer caracteres que rompen el JSON.
-      "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,PrivatePageCount,@{n='CommandLine';e={if ($_.Name -eq 'msedgewebview2.exe') { $_.CommandLine } else { $null }}} | ConvertTo-Json -Compress",
-    ],
-    { encoding: 'utf8', windowsHide: true, maxBuffer: 32 * 1024 * 1024 },
-  );
-  // eslint-disable-next-line no-control-regex
-  const all = JSON.parse(json.replace(/[\u0000-\u001f]/g, ' '));
-  const chosen = all.filter((p) => p.ProcessId === root);
-  const pending = [root];
-  while (pending.length) {
-    const pid = pending.shift();
-    for (const p of all) {
-      if (p.ParentProcessId === pid && !chosen.some((e) => e.ProcessId === p.ProcessId)) {
-        chosen.push(p);
-        pending.push(p.ProcessId);
-      }
-    }
-  }
-  return chosen;
-}
 
 /**
  * Carpeta de datos de WebView2 que usa la app que corre (--user-data-dir de su proceso navegador)
@@ -176,88 +154,12 @@ async function memoryDump(browser) {
   return { ok: success, by_process: byProcess };
 }
 
-/**
- * Cliente CDP mínimo (protocolo «flatten»): una conexión al navegador y mensajes por sesión. Hace
- * falta para vigilar la red del Worker desde que nace, cosa que Playwright no expone.
- */
-class CdpClient {
-  static async connect(port) {
-    const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
-    const ws = new WebSocket(version.webSocketDebuggerUrl);
-    await new Promise((ok, fail) => {
-      ws.onopen = ok;
-      ws.onerror = () => fail(new Error('CDP: no se pudo conectar'));
-    });
-    return new CdpClient(ws);
-  }
-
-  constructor(ws) {
-    this.ws = ws;
-    this.lastId = 0;
-    this.pending = new Map();
-    this.listeners = [];
-    ws.onmessage = ({ data }) => {
-      const m = JSON.parse(data);
-      if (m.id === undefined) {
-        for (const listener of this.listeners) listener(m.method, m.params, m.sessionId);
-        return;
-      }
-      const p = this.pending.get(m.id);
-      this.pending.delete(m.id);
-      if (m.error) p?.fail(new Error(`${p.method}: ${m.error.message}`));
-      else p?.ok(m.result);
-    };
-  }
-
-  send(method, params = {}, sessionId = undefined) {
-    const id = ++this.lastId;
-    this.ws.send(JSON.stringify({ id, method, params, sessionId }));
-    return new Promise((ok, fail) => this.pending.set(id, { ok, fail, method }));
-  }
-
-  listen(listener) {
-    this.listeners.push(listener);
-  }
-
-  close() {
-    this.ws.close();
-  }
-}
-
-async function waitForCdp(timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const r = await fetch(`http://127.0.0.1:${PORT}/json/list`);
-      const targets = await r.json();
-      if (targets.some((o) => o.type === 'page' && /tauri\.localhost|localhost:1420/.test(o.url))) return;
-    } catch {
-      // aún no escucha
-    }
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  throw new Error(`WebView2 no abrió el puerto CDP ${PORT} en ${timeoutMs / 1000} s`);
-}
-
-const environment = {
-  ...process.env,
-  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`,
-};
-const exe = join(ROOT, 'src-tauri', 'target', 'release', 'pdefinitive.exe');
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Recientes y ajustes de la app durante la medida: en un temporal, que se borra al terminar.
+const dataDir = mkdtempSync(join(tmpdir(), 'pdefinitive-data-'));
 
 /** Arranca la app con `file` como argumento, como «Abrir con». */
 function launch(file) {
-  return mode === 'release'
-    ? spawn(exe, [file], { env: environment, stdio: 'ignore' })
-    : spawn(`pnpm tauri dev -- -- "${file}"`, { env: environment, cwd: ROOT, shell: true, stdio: 'ignore' });
-}
-
-/** Mata el árbol de la app y devuelve lo que quede vivo (debe quedar nada). */
-async function shutdown(app) {
-  killTree(app.pid);
-  await sleep(1000);
-  return processTree(app.pid).map((p) => p.Name);
+  return launchApp({ args: [file], dataDir, mode });
 }
 
 async function performancePhase() {
@@ -285,7 +187,7 @@ async function runPerformancePhase(app, result, keepBrowser) {
   const page = browser
     .contexts()
     .flatMap((c) => c.pages())
-    .find((p) => /tauri\.localhost|localhost:1420/.test(p.url()));
+    .find((p) => APP_URL.test(p.url()));
   if (!page) throw new Error('no se encontró la página de la app');
   await page.locator('[data-page="1"][data-state="painted"]').waitFor({ timeout: 60_000 });
   Object.assign(
@@ -479,9 +381,10 @@ async function writePhase() {
     result.scroll_last_page = Number(last);
 
     // Anotar y guardar por la ruta de la app: Platform.saveAs → IPC → escritura atómica.
-    // Solo se sustituye la respuesta del diálogo nativo de «Guardar como» (la orden IPC
-    // plugin:dialog|save, que es un POST a ipc.localhost): devuelve la ruta de la copia, con el
-    // formato de respuesta del IPC de Tauri. La orden write_atomic pasa sin tocar.
+    // Solo se sustituye la respuesta del diálogo nativo de «Guardar como» (la orden save_dialog,
+    // que es un POST a ipc.localhost): devuelve la ruta de la copia, con el formato de respuesta del
+    // IPC de Tauri. La copia ya está permitida (D-01) porque se abrió por argumento. La orden
+    // write_atomic pasa sin tocar.
     let dialogs = 0;
     cdp.listen((method, p, session) => {
       if (method !== 'Fetch.requestPaused' || session !== pageSession) return;
@@ -508,7 +411,7 @@ async function writePhase() {
     });
     await cdp.send(
       'Fetch.enable',
-      { patterns: [{ urlPattern: '*://ipc.localhost/plugin%3Adialog%7Csave*' }] },
+      { patterns: [{ urlPattern: '*://ipc.localhost/save_dialog*' }] },
       pageSession,
     );
     result.save = await evaluate(`(async () => {
@@ -588,6 +491,7 @@ try {
     result.write = await writePhase();
   }
 } finally {
+  rmSync(dataDir, { recursive: true, force: true });
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result, null, 2));

@@ -68,7 +68,10 @@ Se pinta una base de cada página con un tope de resolución y, a zum alto, tese
 1. **Texto de cada página:** se extrae con `FPDFText_LoadPage`, `FPDFText_CountChars` y `FPDFText_GetUnicode`.
    - Se extrae la primera vez que se busca en esa página.
    - Se guarda en caché por documento: solo el texto normalizado, unos 3 MB para 1.000 páginas. La caché se libera al cerrar el documento.
-2. **Normalización, carácter a carácter:** `normalize('NFKD')`, quitar las marcas combinantes (`\p{M}`) y `toLowerCase()`.
+2. **Normalización, carácter a carácter:**
+   1. la ñ y la Ñ se protegen: pasan a un marcador antes de descomponer, porque son letras propias y no una n con acento (spec, F-04). Una n seguida de la tilde combinante (U+0303) cuenta también como ñ;
+   2. `normalize('NFKD')` y quitar las marcas combinantes (`\p{M}`): así caen las tildes y la diéresis;
+   3. `toLowerCase()`, y el marcador vuelve a ser «ñ».
    - Un carácter puede dar varios (por ejemplo, la ligadura «ﬁ» da «fi») o ninguno.
    - Una tabla lleva cada posición del texto normalizado a su carácter de PDFium. Se reconstruye solo en las páginas con coincidencias.
 3. **Espacios y guiones:**
@@ -108,6 +111,7 @@ Los genera `tools/generate-fixtures.mjs` con pdf-lib, de forma determinista y co
 - **`fixtures/texto.pdf`:** 3 páginas en Helvetica con WinAnsi:
   - una línea conocida para seleccionar;
   - «Búsqueda», «búsqueda» y «BUSQUEDA», cada una un número de veces conocido;
+  - «año» y «AÑO», cada una un número de veces conocido, y ningún «ano», tampoco dentro de otra palabra («mano», «temprano»), para que «ano» dé cero;
   - una palabra partida con guion a final de línea;
   - una frase que pasa del final de la página 1 al principio de la 2.
 - **`fixtures/sin-texto.pdf`:** una página con solo formas vectoriales.
@@ -206,6 +210,7 @@ D-03 sigue en pie: el gancho no puede llegar al binario que se publique (antes d
 - Qué: la paleta de la maqueta pasa a `src/ui/theme/tokens.ts`, con sus pares declarados y las variables CSS de los dos temas. Se adapta de Códex `lib/tema/{tokens,contraste}.ts` y su test (MIT, mismo autor).
 - Test primero (vitest):
   - todo par de texto da ≥ 4,5:1 en los dos temas;
+  - la raya de la pestaña activa (acento) da ≥ 3:1 frente a la barra (superficie) y frente al fondo de la propia pestaña (área de lectura), en los dos temas (WCAG 1.4.11);
   - ningún token queda sin par;
   - la coincidencia actual de búsqueda es más oscura (de menor luminancia) que las demás.
 
@@ -216,7 +221,7 @@ D-03 sigue en pie: el gancho no puede llegar al binario que se publique (antes d
 **T-10 · Barra y pestañas.** Criterios: CA10 (página), CA1 (fichero ya abierto).
 - Qué:
   - un modelo puro de pestañas: abrir, activar, cerrar activando la de al lado, y no duplicar un fichero ya abierto;
-  - la barra de la maqueta: 40 px, lengüetas con ×, clic central y menú con los grupos que ya existen en este tramo;
+  - la barra de la maqueta: 40 px, lengüetas con ×, la activa con la raya superior de 2 px de acento, clic central y menú con los grupos que ya existen en este tramo;
   - el botón «Abrir» sale de la barra;
   - solo la pestaña activa monta páginas, y cerrar una cierra su documento en el motor.
 - Test primero:
@@ -352,6 +357,7 @@ D-03 sigue en pie: el gancho no puede llegar al binario que se publique (antes d
 - Qué: el texto normalizado y la búsqueda por tramos (ver la decisión).
 - Test primero (`core.test.ts`):
   - «busqueda» encuentra el número esperado de apariciones;
+  - «año» encuentra «año» y «AÑO», y «ano» da 0;
   - funciona con el guion de fin de línea y con los saltos de línea;
   - los rectángulos caen dentro de la página;
   - `sin-texto.pdf` da 0;

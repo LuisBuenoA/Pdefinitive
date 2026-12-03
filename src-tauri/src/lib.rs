@@ -1,16 +1,129 @@
 //! Envoltorio de escritorio (ADR-001): ventana, diálogos y ficheros. Nada de lógica de PDF.
 
+mod state;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
+use serde_json::Value;
 use tauri::ipc::{InvokeBody, Request, Response};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
 
-/// Lee un fichero entero y lo devuelve en binario por el IPC (sin pasar por JSON).
+use state::{AppState, FileError, FileErrorCode, FileInfo, RecentEntry};
+
+type Shared<'a> = State<'a, Mutex<AppState>>;
+
+fn lock<'a>(state: &'a Shared<'_>) -> MutexGuard<'a, AppState> {
+    // Un pánico con el candado cogido no deja el estado a medias: cada cambio es atómico.
+    state.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+const PDF_EXTENSIONS: &[&str] = &["pdf"];
+
+/// Diálogo de abrir (D-01): la ruta elegida queda permitida y pasa a recientes.
 #[tauri::command]
-fn read_file(path: String) -> Result<Response, String> {
-    std::fs::read(&path)
-        .map(Response::new)
-        .map_err(|e| e.to_string())
+async fn open_dialog(
+    window: tauri::Window,
+    state: Shared<'_>,
+) -> Result<Option<FileInfo>, FileError> {
+    let picked = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .add_filter("PDF", PDF_EXTENSIONS)
+        .blocking_pick_file();
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked
+        .into_path()
+        .map_err(|e| FileError::new(FileErrorCode::Other, e))?;
+    lock(&state).choose_to_open(&path).map(Some)
+}
+
+/// Diálogo de guardar (D-01): la ruta elegida queda permitida para escribir.
+#[tauri::command]
+async fn save_dialog(
+    window: tauri::Window,
+    state: Shared<'_>,
+    suggested_name: String,
+) -> Result<Option<String>, FileError> {
+    let picked = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .add_filter("PDF", PDF_EXTENSIONS)
+        .set_file_name(suggested_name)
+        .blocking_save_file();
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked
+        .into_path()
+        .map_err(|e| FileError::new(FileErrorCode::Other, e))?;
+    let canonical = lock(&state).choose_to_save(&path)?;
+    Ok(Some(canonical.to_string_lossy().into_owned()))
+}
+
+/// Lee un fichero permitido entero y lo devuelve en binario por el IPC (sin pasar por JSON). Una
+/// ruta que el usuario no eligió falla sin leer nada.
+#[tauri::command]
+async fn read_file(path: String, state: Shared<'_>) -> Result<Response, FileError> {
+    let canonical = lock(&state).check_read(Path::new(&path));
+    read_checked(canonical).map(Response::new)
+}
+
+/// Lee solo si la ruta pasó la lista (D-01); si no, falla sin leer nada.
+fn read_checked(canonical: Result<PathBuf, FileError>) -> Result<Vec<u8>, FileError> {
+    let canonical = canonical?;
+    std::fs::read(&canonical).map_err(|e| {
+        let code = if e.kind() == std::io::ErrorKind::NotFound {
+            FileErrorCode::NotFound
+        } else {
+            FileErrorCode::Other
+        };
+        FileError::new(code, format!("{}: {e}", canonical.display()))
+    })
+}
+
+/// Abre un reciente sin diálogo. Si el fichero ya no existe, sale de la lista (`not_found`).
+#[tauri::command]
+fn open_recent(path: String, state: Shared<'_>) -> Result<FileInfo, FileError> {
+    lock(&state).open_recent(&path)
+}
+
+#[tauri::command]
+fn recent_files(state: Shared<'_>) -> Vec<RecentEntry> {
+    lock(&state).recents().to_vec()
+}
+
+/// Identidad, páginas y posición de un reciente que ya existe. No añade rutas.
+#[tauri::command]
+fn update_recent(
+    path: String,
+    identity: Option<String>,
+    page_count: Option<u32>,
+    position: Option<Value>,
+    state: Shared<'_>,
+) {
+    lock(&state).update_recent(&path, identity, page_count, position);
+}
+
+#[tauri::command]
+fn forget_recent(path: String, state: Shared<'_>) {
+    lock(&state).forget(&path);
+}
+
+#[tauri::command]
+fn read_settings(state: Shared<'_>) -> Value {
+    lock(&state).read_settings()
+}
+
+#[tauri::command]
+fn save_settings(settings: Value, state: Shared<'_>) -> Result<(), FileError> {
+    lock(&state).save_settings(&settings)
 }
 
 /// Por qué no se pudo guardar. La interfaz pone el texto (i18n) a partir del código.
@@ -23,6 +136,8 @@ enum WriteErrorCode {
     Locked,
     /// Sin permiso para escribir en la carpeta.
     PermissionDenied,
+    /// La ruta no la eligió el usuario ni está en recientes (D-01).
+    NotAllowed,
     Other,
 }
 
@@ -49,9 +164,10 @@ impl std::fmt::Display for WriteError {
 }
 
 /// Escribe los bytes del cuerpo en la ruta de la cabecera `x-path` (codificada como URI) de forma
-/// atómica: temporal junto al destino, volcado a disco y renombrado (constitución §3).
+/// atómica: temporal junto al destino, volcado a disco y renombrado (constitución §3). Una ruta que
+/// el usuario no eligió falla sin crear ni tocar nada (D-01).
 #[tauri::command]
-fn write_atomic(request: Request<'_>) -> Result<(), WriteError> {
+async fn write_atomic(request: Request<'_>, state: Shared<'_>) -> Result<(), WriteError> {
     let other = |cause: &str| WriteError {
         code: WriteErrorCode::Other,
         detail: cause.into(),
@@ -67,10 +183,20 @@ fn write_atomic(request: Request<'_>) -> Result<(), WriteError> {
     let path = percent_encoding::percent_decode_str(path)
         .decode_utf8()
         .map_err(|e| other(&e.to_string()))?;
-    write_atomically(Path::new(path.as_ref()), data)
+    let target = lock(&state).check_write(Path::new(path.as_ref()));
+    write_checked(target, data)
 }
 
-fn write_atomically(target: &Path, data: &[u8]) -> Result<(), WriteError> {
+/// Escribe solo si la ruta pasó la lista (D-01); si no, falla sin tocar el disco.
+fn write_checked(target: Result<PathBuf, FileError>, data: &[u8]) -> Result<(), WriteError> {
+    let target = target.map_err(|e| WriteError {
+        code: WriteErrorCode::NotAllowed,
+        detail: e.detail,
+    })?;
+    write_atomically(&target, data)
+}
+
+pub(crate) fn write_atomically(target: &Path, data: &[u8]) -> Result<(), WriteError> {
     write_atomically_with(target, data, |_| Ok(()))
 }
 
@@ -137,24 +263,121 @@ fn in_use(e: &std::io::Error) -> bool {
     cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
 }
 
-/// El PDF con que se lanzó la app («Abrir con» en Windows y Linux): el primer argumento que no es
-/// una opción.
+/// El PDF de la línea de órdenes: el primer argumento, tras el programa, que no es una opción.
+fn file_argument(args: impl IntoIterator<Item = String>) -> Option<String> {
+    args.into_iter().skip(1).find(|a| !a.starts_with('-'))
+}
+
+/// El fichero de arranque, ya registrado como elegido al lanzar la app (o por qué no se pudo).
+struct Startup(Option<Result<FileInfo, FileError>>);
+
+/// El PDF con que se lanzó la app («Abrir con» en Windows y Linux).
 #[tauri::command]
-fn startup_file() -> Option<String> {
-    std::env::args_os()
-        .skip(1)
-        .map(|a| a.to_string_lossy().into_owned())
-        .find(|a| !a.starts_with('-'))
+fn startup_file(startup: State<'_, Startup>) -> Result<Option<FileInfo>, FileError> {
+    startup.0.clone().transpose()
+}
+
+/// Ficheros que llegan soltados o desde otra instancia, para que la interfaz los abra.
+#[derive(Clone, serde::Serialize)]
+struct OpenRequest {
+    files: Vec<FileInfo>,
+    /// Nombres de lo que no se pudo registrar (una carpeta, un fichero que ya no está).
+    failed: Vec<String>,
+}
+
+/// Registra como elegidas las rutas que llegan (soltar, instancia única) y avisa a la interfaz.
+fn request_open(app: &AppHandle, paths: impl IntoIterator<Item = PathBuf>) {
+    let state = app.state::<Mutex<AppState>>();
+    let mut request = OpenRequest {
+        files: Vec::new(),
+        failed: Vec::new(),
+    };
+    for path in paths {
+        match lock(&state).choose_to_open(&path) {
+            Ok(info) => request.files.push(info),
+            Err(_) => request.failed.push(
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned()),
+            ),
+        }
+    }
+    if !request.files.is_empty() || !request.failed.is_empty() {
+        let _ = app.emit("open-request", request);
+    }
+}
+
+/// Plazo para que la interfaz guarde la posición al cerrar la ventana antes de cerrarla igualmente.
+const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// La interfaz ya guardó lo pendiente: la ventana se cierra.
+#[tauri::command]
+fn close_window(window: tauri::Window) {
+    let _ = window.destroy();
+}
+
+/// Carpeta de datos (ADR-004): la de la app que da Tauri. `PDEFINITIVE_DATA_DIR` la cambia, para que
+/// las comprobaciones de escritorio no toquen la del usuario.
+fn data_dir(app: &AppHandle) -> PathBuf {
+    std::env::var_os("PDEFINITIVE_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| app.path().app_data_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // La primera: un segundo lanzamiento pasa su argumento a esta instancia y termina (CA2).
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            if let Some(file) = file_argument(args) {
+                request_open(app, [Path::new(&cwd).join(file)]);
+            }
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let mut state = AppState::load(data_dir(app.handle()));
+            let startup =
+                file_argument(std::env::args_os().map(|a| a.to_string_lossy().into_owned()))
+                    .map(|file| state.choose_to_open(Path::new(&file)));
+            app.manage(Mutex::new(state));
+            app.manage(Startup(startup));
+            Ok(())
+        })
+        .on_window_event(|window, event| match event {
+            WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
+                request_open(window.app_handle(), paths.clone());
+            }
+            WindowEvent::CloseRequested { api, .. } => {
+                // La interfaz guarda la posición (F-07) y llama a `close_window`; si no responde a
+                // tiempo, la ventana se cierra igual.
+                api.prevent_close();
+                let _ = window.emit("app-closing", ());
+                let window = window.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(CLOSE_GRACE);
+                    let _ = window.destroy();
+                });
+            }
+            _ => {}
+        })
         .invoke_handler(tauri::generate_handler![
+            open_dialog,
+            save_dialog,
             read_file,
             write_atomic,
-            startup_file
+            startup_file,
+            open_recent,
+            recent_files,
+            update_recent,
+            forget_recent,
+            read_settings,
+            save_settings,
+            close_window
         ])
         .run(tauri::generate_context!())
         .expect("error al arrancar Pdefinitive");
@@ -191,6 +414,54 @@ mod tests {
         #[allow(clippy::permissions_set_readonly_false)]
         permissions.set_readonly(false);
         std::fs::set_permissions(path, permissions).unwrap();
+    }
+
+    /// CA17 y CA22: el camino de `write_atomic` y `read_file`, sin el IPC.
+    #[test]
+    fn writing_and_reading_need_a_path_the_user_chose() {
+        let (folder, target) = setup("allowed");
+        let mut state = AppState::load(folder.join("data"));
+        let not_chosen = folder.join("not chosen.pdf");
+
+        // Una ruta que el usuario no eligió: falla sin crear ni tocar el fichero, y sin leer nada.
+        let error = write_checked(state.check_write(&not_chosen), b"new").unwrap_err();
+        assert_eq!(error.code, WriteErrorCode::NotAllowed);
+        assert!(!not_chosen.exists());
+        let error = write_checked(state.check_write(&target), b"new").unwrap_err();
+        assert_eq!(error.code, WriteErrorCode::NotAllowed);
+        assert_eq!(std::fs::read(&target).unwrap(), ORIGINAL);
+        let error = read_checked(state.check_read(&target)).unwrap_err();
+        assert_eq!(error.code, FileErrorCode::NotAllowed);
+        assert!(serde_json::to_string(&error)
+            .unwrap()
+            .contains(r#""code":"not_allowed""#));
+
+        // La misma ruta, abierta como por argumento: se lee y se escribe.
+        state.choose_to_open(&target).unwrap();
+        assert_eq!(read_checked(state.check_read(&target)).unwrap(), ORIGINAL);
+        write_checked(state.check_write(&target), b"new").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+
+        // Tras reiniciar, la de recientes se sigue leyendo; la otra, no.
+        let state = AppState::load(folder.join("data"));
+        assert_eq!(read_checked(state.check_read(&target)).unwrap(), b"new");
+        assert_eq!(
+            write_checked(state.check_write(&not_chosen), b"x")
+                .unwrap_err()
+                .code,
+            WriteErrorCode::NotAllowed
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_file_argument_is_the_first_one_that_is_not_an_option() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(file_argument(args(&["app"])), None);
+        assert_eq!(
+            file_argument(args(&["app", "--flag", "a.pdf", "b.pdf"])).as_deref(),
+            Some("a.pdf")
+        );
     }
 
     #[test]

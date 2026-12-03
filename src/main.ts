@@ -4,6 +4,7 @@ import type { Platform } from './platform/platform';
 import { createWebPlatform } from './platform/web';
 import App from './ui/App.svelte';
 import { MARK_ENGINE_READY } from './ui/marks';
+import { installThemeCss } from './ui/theme/apply';
 
 const inTauri = '__TAURI_INTERNALS__' in window;
 const platform: Platform = inTauri
@@ -16,6 +17,9 @@ engine.ready.then(
   () => performance.mark(MARK_ENGINE_READY),
   () => {},
 );
+
+// Las variables de los dos temas; `App` elige cuál se ve antes de pintar nada.
+installThemeCss();
 
 mount(App, {
   target: document.getElementById('app')!,

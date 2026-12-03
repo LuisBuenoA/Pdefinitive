@@ -19,7 +19,7 @@ test('CA4: the notice is translated (en)', async ({ browser }) => {
   await page.goto('/');
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    page.getByRole('button', { name: 'Open', exact: true }).click(),
+    page.getByRole('button', { name: 'Open…', exact: true }).click(),
   ]);
   await chooser.setFiles(join(FIXTURES, 'corrupto.pdf'));
   await expect(page.getByRole('alert')).toContainText('Could not open “corrupto.pdf”');

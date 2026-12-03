@@ -1,0 +1,349 @@
+// Comprobaciones de la app de escritorio por CDP (spec 001, T-02). Solo Windows (WebView2).
+//   node tools/desktop-checks.mjs [--measure] [--output .arnes/h1-desktop-checks.json]
+// Sobre el build de release (antes: `pnpm tauri build --no-bundle`). Con --measure, primero corre
+// `measure-desktop.mjs` (paso «escritorio» de la suite) y falla si falla cualquiera de los dos.
+// Una comprobación por criterio, en un único recorrido que comparte carpeta de trabajo y carpeta de
+// datos de la app (`PDEFINITIVE_DATA_DIR`, temporales; nunca la del usuario):
+//   argumento (CA2)        `pdefinitive.exe uno.pdf` abre uno.pdf
+//   instancia-unica (CA2)  otro lanzamiento con dos.pdf: segunda pestaña, un solo proceso
+//   atajos-pestanas (CA14) Ctrl+Tab y Ctrl+Shift+Tab cambian de pestaña
+//   d01-lectura (CA22)     read_file con una ruta no elegida falla; con la del argumento, lee
+//   d01-escritura (CA17)   write_atomic a una ruta no elegida falla sin crear ni tocar nada; a la
+//                          del argumento, escribe
+//   recientes (CA12)       página 3, cerrar la ventana y relanzar: el reciente abre sin diálogo y
+//                          en su posición
+//   d01-recientes (CA22)   tras relanzar, read_file con la ruta de un reciente lee
+//   reciente-borrado (CA12) un reciente que ya no está da un aviso y sale de la lista
+//   datos-corruptos (CA12) un recent.json y un settings.json ilegibles no impiden arrancar
+// Al terminar no debe quedar ningún pdefinitive.exe.
+// Las funciones que se pasan a `page.evaluate` corren en la WebView2, con sus globales:
+/* global window, document, requestAnimationFrame */
+import { spawn } from 'node:child_process';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  existsSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { ROOT, appProcesses, connect, launch, processTree, shutdown, sleep } from './cdp.mjs';
+import { killTree } from './with-timeout.mjs';
+
+const args = process.argv.slice(2);
+const option = (name, fallback) => {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : fallback;
+};
+const output = resolve(ROOT, option('--output', '.arnes/h1-desktop-checks.json'));
+
+const results = [];
+async function check(name, criteria, run) {
+  const t0 = Date.now();
+  try {
+    const details = (await run()) ?? {};
+    results.push({ name, criteria, ok: true, s: (Date.now() - t0) / 1000, details });
+  } catch (error) {
+    results.push({
+      name,
+      criteria,
+      ok: false,
+      s: (Date.now() - t0) / 1000,
+      error: String(error?.message ?? error),
+    });
+  }
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+/** Llama a una orden de Rust desde la página, como lo haría una interfaz comprometida (D-01). */
+async function invoke(page, command, { args, body, headers } = {}) {
+  return page.evaluate(
+    async ({ command, args, body, headers }) => {
+      try {
+        const payload = body ? new Uint8Array(body) : args;
+        const result = await window.__TAURI_INTERNALS__.invoke(
+          command,
+          payload,
+          headers ? { headers } : undefined,
+        );
+        return { ok: true, bytes: result instanceof ArrayBuffer ? result.byteLength : null };
+      } catch (error) {
+        return { ok: false, code: error?.code ?? String(error) };
+      }
+    },
+    { command, args, body, headers },
+  );
+}
+
+const writeTo = (page, path, bytes) =>
+  invoke(page, 'write_atomic', { body: Array.from(bytes), headers: { 'x-path': encodeURIComponent(path) } });
+
+const activeTab = (page) => page.getByRole('tab', { selected: true });
+const tabNames = async (page) => (await page.getByRole('tab').allInnerTexts()).map((n) => n.trim());
+const scrollTop = (page) => page.locator('.viewer').evaluate((v) => v.scrollTop);
+
+/** Deja arriba la página `number` (desde 1), más `extra` px, montándola si hace falta. */
+async function scrollToPage(page, number, extra) {
+  return page.evaluate(
+    async ({ number, extra }) => {
+      const v = () => document.querySelector('.viewer');
+      const frame = () => new Promise((r) => requestAnimationFrame(r));
+      const find = () => document.querySelector(`[data-page="${number}"]`);
+      for (let i = 0; !find(); i++) {
+        if (i > 200) throw new Error(`la página ${number} no llega a montarse`);
+        v().scrollTop += 0.9 * v().clientHeight;
+        await frame();
+        await frame();
+      }
+      v().scrollTop = find().offsetTop + extra;
+      await frame();
+      return v().scrollTop;
+    },
+    { number, extra },
+  );
+}
+
+/** Cierra la ventana como el usuario (WM_CLOSE): pasa por `CloseRequested` y el guardado al cerrar. */
+function closeWindow(pid) {
+  spawn(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).CloseMainWindow()`],
+    {
+      stdio: 'ignore',
+      windowsHide: true,
+    },
+  );
+}
+
+async function waitExit(app, ms) {
+  if (app.exitCode !== null) return true;
+  return Promise.race([new Promise((r) => app.once('exit', () => r(true))), sleep(ms).then(() => false)]);
+}
+
+async function checks() {
+  const work = mkdtempSync(join(tmpdir(), 'pdefinitive-checks-'));
+  const dataDir = join(work, 'datos');
+  mkdirSync(dataDir);
+  const fixture = join(ROOT, 'fixtures', 'varias-paginas.pdf');
+  const uno = join(work, 'uno.pdf');
+  const dos = join(work, 'dos.pdf');
+  const ajeno = join(work, 'ajeno.pdf'); // existe, pero nadie lo eligió
+  const nuevo = join(work, 'nuevo.pdf'); // no existe, y nadie lo eligió
+  for (const f of [uno, dos, ajeno]) copyFileSync(fixture, f);
+  const apps = [];
+  const start = (launchArgs) => {
+    const app = launch({ args: launchArgs, dataDir });
+    apps.push(app);
+    return app;
+  };
+  let browser;
+  const disconnect = async () => {
+    await browser?.close().catch(() => {});
+    browser = undefined;
+  };
+
+  try {
+    // --- Primer arranque: argumento, instancia única y D-01 ---
+    const first = start([uno]);
+    const session = await connect();
+    browser = session.browser;
+    let page = session.page;
+
+    await check('argumento', 'CA2', async () => {
+      await page.locator('[data-page="1"][data-state="painted"]').waitFor({ timeout: 30_000 });
+      const names = await tabNames(page);
+      assert(JSON.stringify(names) === JSON.stringify(['uno.pdf']), `pestañas: ${names}`);
+      return { tabs: names };
+    });
+
+    await check('instancia-unica', 'CA2', async () => {
+      const second = launch({ args: [dos], dataDir, cdp: false });
+      const exited = await waitExit(second, 15_000);
+      assert(exited, 'el segundo lanzamiento no terminó');
+      await page.getByRole('tab', { name: 'dos.pdf' }).waitFor({ timeout: 15_000 });
+      await page.locator('[data-page="1"][data-state="painted"]').waitFor({ timeout: 15_000 });
+      const names = await tabNames(page);
+      const processes = appProcesses().length;
+      assert(JSON.stringify(names) === JSON.stringify(['uno.pdf', 'dos.pdf']), `pestañas: ${names}`);
+      assert(processes === 1, `procesos pdefinitive.exe: ${processes}`);
+      return { tabs: names, second_exit_code: second.exitCode, processes };
+    });
+
+    await check('atajos-pestanas', 'CA14', async () => {
+      // Los del escritorio, que la web no puede usar (F-06): Ctrl+Tab y Ctrl+Shift+Tab.
+      await page.locator('.viewer').focus();
+      await page.keyboard.press('Control+Tab');
+      await activeTab(page).filter({ hasText: 'uno.pdf' }).waitFor({ timeout: 5000 });
+      await page.keyboard.press('Control+Shift+Tab');
+      await activeTab(page).filter({ hasText: 'dos.pdf' }).waitFor({ timeout: 5000 });
+      return { tabs: await tabNames(page) };
+    });
+
+    await check('d01-lectura', 'CA22', async () => {
+      const denied = await invoke(page, 'read_file', { args: { path: ajeno } });
+      const allowed = await invoke(page, 'read_file', { args: { path: uno } });
+      assert(!denied.ok && denied.code === 'not_allowed', `ruta no elegida: ${JSON.stringify(denied)}`);
+      assert(
+        allowed.ok && allowed.bytes === statSync(uno).size,
+        `ruta del argumento: ${JSON.stringify(allowed)}`,
+      );
+      return { denied, allowed };
+    });
+
+    await check('d01-escritura', 'CA17', async () => {
+      const before = readFileSync(ajeno);
+      const bytes = Buffer.concat([readFileSync(dos), Buffer.from('\n% escrito por desktop-checks\n')]);
+      const existing = await writeTo(page, ajeno, bytes);
+      const missing = await writeTo(page, nuevo, bytes);
+      const argument = await writeTo(page, dos, bytes); // dos.pdf llegó por argumento (instancia única)
+      assert(!existing.ok && existing.code === 'not_allowed', `ajeno: ${JSON.stringify(existing)}`);
+      assert(readFileSync(ajeno).equals(before), 'ajeno.pdf cambió');
+      assert(!missing.ok && missing.code === 'not_allowed', `nuevo: ${JSON.stringify(missing)}`);
+      assert(!existsSync(nuevo), 'nuevo.pdf se creó');
+      assert(argument.ok && readFileSync(dos).equals(bytes), `dos: ${JSON.stringify(argument)}`);
+      return { existing, missing, argument };
+    });
+
+    // --- Recientes: página 3, cerrar la ventana y relanzar ---
+    let top = 0;
+    await check('recientes', 'CA12', async () => {
+      await page.getByRole('tab', { name: 'uno.pdf' }).click();
+      await page.locator('[data-page="1"][data-state="painted"]').waitFor({ timeout: 15_000 });
+      top = await scrollToPage(page, 3, 25);
+      // Sin esperar al guardado tras dejar de desplazarse (500 ms): lo guarda el cierre.
+      await disconnect();
+      closeWindow(first.pid);
+      assert(await waitExit(first, 10_000), 'la ventana no se cerró');
+      const saved = JSON.parse(readFileSync(join(dataDir, 'recent.json'), 'utf8'));
+      const entry = saved.entries.find((e) => e.name === 'uno.pdf');
+      assert(entry?.position?.page === 2, `posición guardada al cerrar: ${JSON.stringify(entry?.position)}`);
+
+      const relaunched = start([]);
+      const again = await connect();
+      browser = again.browser;
+      page = again.page;
+      const recents = page.locator('ul[aria-labelledby="recents-title"] button');
+      await recents.first().waitFor({ timeout: 30_000 });
+      const listed = (await recents.allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+      // «pág. 3 de 12» o «p. 3 of 12», según el idioma del sistema: al final de la entrada.
+      const unoEntry = listed.find((t) => t.startsWith('uno.pdf')) ?? '';
+      assert(/\b3\D+12$/.test(unoEntry), `recientes: ${listed}`);
+      return { saved_position: entry.position, listed, relaunched_pid: relaunched.pid };
+    });
+
+    await check('d01-recientes', 'CA22', async () => {
+      const recent = await invoke(page, 'read_file', { args: { path: uno } });
+      const denied = await invoke(page, 'read_file', { args: { path: ajeno } });
+      assert(
+        recent.ok && recent.bytes === statSync(uno).size,
+        `ruta de recientes: ${JSON.stringify(recent)}`,
+      );
+      assert(!denied.ok && denied.code === 'not_allowed', `ruta no elegida: ${JSON.stringify(denied)}`);
+      return { recent, denied };
+    });
+
+    await check('recientes-sin-dialogo', 'CA12', async () => {
+      // Un diálogo nativo bloquearía la apertura: la página 3 pintada prueba que no lo hubo.
+      await page.locator('ul[aria-labelledby="recents-title"] button', { hasText: 'uno.pdf' }).click();
+      await activeTab(page).filter({ hasText: 'uno.pdf' }).waitFor({ timeout: 15_000 });
+      await page.locator('[data-page="3"][data-state="painted"]').waitFor({ timeout: 15_000 });
+      let current = await scrollTop(page);
+      for (let i = 0; i < 20 && Math.abs(current - top) > 1; i++) {
+        await sleep(100);
+        current = await scrollTop(page);
+      }
+      assert(Math.abs(current - top) <= 1, `desplazamiento ${current}, esperado ${top}`);
+      return { scroll_top: current, expected: top };
+    });
+
+    await check('reciente-borrado', 'CA12', async () => {
+      rmSync(dos);
+      await page.keyboard.press('Control+W');
+      const missing = page.locator('ul[aria-labelledby="recents-title"] button', { hasText: 'dos.pdf' });
+      await missing.click({ timeout: 15_000 });
+      const notice = page.getByRole('alert');
+      await notice.waitFor({ timeout: 15_000 });
+      const text = await notice.innerText();
+      assert(text.includes('dos.pdf'), `aviso: ${text}`);
+      await missing.waitFor({ state: 'detached', timeout: 15_000 });
+      const saved = JSON.parse(readFileSync(join(dataDir, 'recent.json'), 'utf8'));
+      assert(!saved.entries.some((e) => e.name === 'dos.pdf'), 'dos.pdf sigue en recent.json');
+      return { notice: text };
+    });
+    await disconnect();
+    for (const app of apps) await shutdown(app);
+
+    // --- Datos corruptos ---
+    await check('datos-corruptos', 'CA12', async () => {
+      writeFileSync(join(dataDir, 'recent.json'), '{ esto no es json');
+      writeFileSync(join(dataDir, 'settings.json'), '[1, 2');
+      start([]);
+      const corrupt = await connect();
+      browser = corrupt.browser;
+      await corrupt.page.locator('.empty .drop').waitFor({ timeout: 30_000 });
+      const recents = await corrupt.page.locator('ul[aria-labelledby="recents-title"]').count();
+      assert(recents === 0, 'con datos ilegibles, la lista de recientes debería estar vacía');
+      return { started: true };
+    });
+  } finally {
+    await disconnect();
+    for (const app of apps) {
+      killTree(app.pid);
+      await waitExit(app, 3000);
+    }
+    await sleep(1000);
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+if (process.platform !== 'win32') throw new Error('desktop-checks solo funciona en Windows (WebView2)');
+const t0 = Date.now();
+let measureCode = null;
+if (args.includes('--measure')) {
+  measureCode = await new Promise((r) =>
+    spawn(process.execPath, [join(ROOT, 'tools', 'measure-desktop.mjs')], { stdio: 'inherit' }).on('exit', r),
+  );
+}
+const before = appProcesses();
+if (before.length) {
+  // La instancia única mandaría los ficheros a esa app, y las comprobaciones no valdrían.
+  results.push({
+    name: 'previo',
+    ok: false,
+    error: `ya hay ${before.length} pdefinitive.exe abiertos: ciérralos`,
+  });
+} else {
+  await checks();
+}
+const leftover = appProcesses().map((p) => p.ProcessId);
+const summary = {
+  date: new Date().toISOString(),
+  seconds: Math.round((Date.now() - t0) / 1000),
+  measure_exit_code: measureCode,
+  checks: results,
+  leftover_processes: leftover,
+  webview2_of_app: processTree().filter(
+    (p) => /msedgewebview2/i.test(p.Name) && /pdefinitive/i.test(p.CommandLine ?? ''),
+  ).length,
+};
+mkdirSync(dirname(output), { recursive: true });
+writeFileSync(output, JSON.stringify(summary, null, 2));
+for (const r of results) {
+  console.log(
+    `${r.ok ? 'OK   ' : 'FALLO'} ${r.name.padEnd(22)} ${(r.criteria ?? '').padEnd(5)} ${r.s ?? 0} s${r.ok ? '' : `  ${r.error}`}`,
+  );
+}
+console.log(`Procesos de la app que quedan: ${leftover.length}. Detalle: ${output}`);
+const failed =
+  results.some((r) => !r.ok) || leftover.length > 0 || (measureCode !== null && measureCode !== 0);
+if (failed) {
+  console.error('FALLO en las comprobaciones de escritorio' + (measureCode ? ' (o en la medida)' : ''));
+  process.exitCode = 1;
+}

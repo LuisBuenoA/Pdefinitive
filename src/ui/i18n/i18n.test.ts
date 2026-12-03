@@ -29,8 +29,8 @@ describe('i18n', () => {
     expect(systemLocale(['fr-FR', 'es-MX'])).toBe('es');
     expect(systemLocale(['de'])).toBe('es');
     i18n.setLocale('en');
-    expect(t('toolbar.open')).toBe('Open');
+    expect(t('menu.open')).toBe('Open…');
     i18n.setLocale('es');
-    expect(t('toolbar.open')).toBe('Abrir');
+    expect(t('menu.open')).toBe('Abrir…');
   });
 });

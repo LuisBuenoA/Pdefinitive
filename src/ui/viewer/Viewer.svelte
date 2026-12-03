@@ -1,21 +1,33 @@
 <script lang="ts">
+  import { onMount, tick } from 'svelte';
   import type { DocumentId, Engine, Size } from '../../engine/engine';
   import { t } from '../i18n/i18n.svelte';
-  import { computeLayout, mountedPages } from './layout';
+  import { computeLayout, mountedPages, positionAt, scrollTopFor, type Layout } from './layout';
   import Page from './Page.svelte';
+
+  type Place = { page: number; offset: number };
 
   let {
     engine,
     id,
     name,
     sizes,
+    initial = null,
+    autofocus = false,
     onpainted,
+    onposition,
   }: {
     engine: Engine;
     id: DocumentId;
     name: string;
     sizes: Size[];
+    /** Dónde empieza la vista: la posición guardada o la de la pestaña (F-07). */
+    initial?: Place | null;
+    /** Lleva el foco al área de lectura al montarse (al abrir un documento o cambiar de pestaña). */
+    autofocus?: boolean;
     onpainted?: (index: number) => void;
+    /** La posición cambió al desplazarse (como mucho una vez por fotograma). */
+    onposition?: (place: Place) => void;
   } = $props();
 
   let container: HTMLDivElement;
@@ -23,6 +35,7 @@
   let height = $state(0);
   let scrollTop = $state(0);
   let framePending = false;
+  let destroyed = false;
   const dpr = typeof devicePixelRatio === 'number' && devicePixelRatio > 0 ? devicePixelRatio : 1;
 
   const layout = $derived(computeLayout(sizes, width));
@@ -31,12 +44,64 @@
     return r ? Array.from({ length: r.end - r.start + 1 }, (_, k) => r.start + k) : [];
   });
 
+  /** Ya se conoce el ancho y se aplicó (o se pidió) la posición inicial. */
+  let started = false;
+  /** Dónde está la vista, en páginas: no cambia aunque cambie la maquetación. */
+  let anchor: Place | null = null;
+  /** Posición pedida que se aplica en cuanto el DOM tenga el alto de la maquetación actual. */
+  let pending: Place | null = null;
+  let anchoredLayout: Layout | null = null;
+
+  /** Posición actual, leída del DOM: vale aunque el último `scroll` no se haya procesado aún. */
+  export function currentPosition(): Place {
+    if (pending) return pending; // pedida pero aún sin aplicar (un cambio de pestaña muy rápido)
+    if (!started) return initial ?? { page: 0, offset: 0 };
+    return positionAt(layout, container.scrollTop);
+  }
+
+  /** Lleva la vista a `place` tras `tick`, cuando el DOM ya tiene el alto de la maquetación actual:
+   *  antes, el navegador recortaría el desplazamiento al alto anterior. */
+  function goTo(place: Place) {
+    pending = place;
+    void tick().then(() => {
+      if (destroyed || pending !== place) return;
+      container.scrollTop = scrollTopFor(layout, place);
+      scrollTop = container.scrollTop;
+      anchor = place;
+      pending = null;
+    });
+  }
+
+  // La posición inicial se aplica cuando se conoce el ancho, que decide el alto de cada página. Si
+  // luego cambia la maquetación (aparece la barra de desplazamiento y el ancho baja, o se
+  // redimensiona la ventana), la vista vuelve a la misma posición en el documento.
+  $effect(() => {
+    const current = layout;
+    if (width <= 0 || current === anchoredLayout) return;
+    const first = !started;
+    started = true;
+    anchoredLayout = current;
+    const target = first ? initial : (pending ?? anchor);
+    if (target) goTo(target);
+  });
+
+  onMount(() => {
+    if (autofocus) container.focus({ preventScroll: true });
+    return () => (destroyed = true);
+  });
+
   function onScroll() {
     if (framePending) return;
     framePending = true;
     requestAnimationFrame(() => {
       framePending = false;
+      // Desmontada entre el `scroll` y este fotograma (cambio de pestaña): fuera del DOM,
+      // `scrollTop` vale 0 y pisaría la posición de la pestaña que se deja.
+      if (destroyed || !container.isConnected) return;
       scrollTop = container.scrollTop;
+      if (pending || !started) return; // la vista va a otra posición: esta no cuenta
+      anchor = positionAt(layout, scrollTop);
+      onposition?.(anchor);
     });
   }
 </script>
@@ -72,8 +137,13 @@
 <style>
   .viewer {
     flex: 1;
+    min-height: 0;
     overflow: auto;
-    background: #6b6b6b;
+    background: var(--reading);
+  }
+  .viewer:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
   .track {
     position: relative;

@@ -12,11 +12,12 @@ const STEPS = [
   { name: 'playwright', seconds: 480, command: ['pnpm', 'exec', 'playwright', 'test'] },
   { name: 'licencias', seconds: 240, command: ['node', 'tools/licenses.mjs'] },
   { name: 'tauri-build', seconds: 900, command: ['pnpm', 'tauri', 'build', '--no-bundle'] },
-  // CA1–CA3, CA5 y RNF-03 sobre la app de escritorio recién compilada (WebView2, por CDP).
+  // Sobre la app de escritorio recién compilada (WebView2, por CDP): la medida de H0 (CA1–CA3, CA5
+  // y RNF-03) y, detrás, las comprobaciones de la spec 001 (CA2, CA12, CA17, CA22).
   {
     name: 'escritorio',
-    seconds: 420,
-    command: ['node', 'tools/measure-desktop.mjs'],
+    seconds: 540,
+    command: ['node', 'tools/desktop-checks.mjs', '--measure'],
     requires: 'tauri-build',
     skipIf: () =>
       process.platform !== 'win32'

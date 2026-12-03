@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { beforeAll, describe, expect, test } from 'vitest';
 import { init } from '@embedpdf/pdfium';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { FIXED_IDS, FIXTURE_PASSWORD } from '../../tools/generate-fixtures.mjs';
 import { Core, subtypeName } from './core';
 import { EngineError } from './protocol';
 
@@ -63,6 +64,36 @@ describe('engine core', () => {
     const { id, pageCount } = core.open(readFixture('varias-paginas.pdf'));
     expect(pageCount).toBe(12);
     core.close(id);
+  });
+
+  test('password: without it or wrong gives "password"; with it, it opens', () => {
+    const bytes = readFixture('contrasena.pdf');
+    expect(codeOf(() => core.open(bytes))).toBe('password');
+    expect(codeOf(() => core.open(bytes, 'incorrecta'))).toBe('password');
+    const { id, pageCount } = core.open(bytes, FIXTURE_PASSWORD);
+    expect(pageCount).toBe(2);
+    expect(core.render(id, 0, 0.25).width).toBeGreaterThan(0);
+    core.close(id);
+  });
+
+  test('contrasena.pdf is standard encryption: pdf.js opens it only with the password', async () => {
+    const data = () => readFixture('contrasena.pdf');
+    await expect(getDocument({ data: data(), standardFontDataUrl: PDFJS_FONTS }).promise).rejects.toThrow();
+    const task = getDocument({ data: data(), password: FIXTURE_PASSWORD, standardFontDataUrl: PDFJS_FONTS });
+    const pdf = await task.promise;
+    expect(pdf.numPages).toBe(2);
+    const content = await (await pdf.getPage(1)).getTextContent();
+    expect(content.items.map((i) => ('str' in i ? i.str : '')).join(' ')).toContain('protegido');
+    await task.destroy();
+  });
+
+  test('fileId: first element of /ID, or null without /ID', () => {
+    const opened = core.open(readFixture('contrasena.pdf'), FIXTURE_PASSWORD);
+    expect(core.fileId(opened.id)).toBe(FIXED_IDS['contrasena.pdf']);
+    core.close(opened.id);
+    const plain = core.open(readFixture('varias-paginas.pdf'));
+    expect(core.fileId(plain.id)).toBeNull();
+    core.close(plain.id);
   });
 
   test('annotation subtypes: PDFium names, and Unknown(n) outside its table', () => {

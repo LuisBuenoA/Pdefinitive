@@ -159,6 +159,11 @@ export class Engine {
     return this.call('open', { data: buffer, password }, { transfer: [buffer] });
   }
 
+  /** Primer elemento del /ID en hexadecimal, o `null` si el documento no lo tiene. */
+  fileId(id: DocumentId): Promise<string | null> {
+    return this.call('fileId', { id });
+  }
+
   /** Tamaño de cada página, en puntos, en orden. */
   pageSizes(id: DocumentId): Promise<Size[]> {
     return this.call('pageSizes', { id });

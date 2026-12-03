@@ -2,6 +2,7 @@
 
 > **Estado:** APROBADA (2026-12-03).
 > **Hito:** H1 (brief §6): F-01 a F-08, más la deuda D-01, D-04 y D-05 de `specs/000-viabilidad/tasks.md`. El mantenedor decidió las preguntas P1 a P7 del borrador el 2026-12-03; cada decisión está en su sección.
+> **Cambios tras aprobarla** (2026-12-03, el arquitecto con el mantenedor): la ñ en F-04 y CA8, y la raya de la pestaña activa en «Aspecto».
 
 ## Objetivo
 Leer uno o varios PDF con comodidad, igual en la web y en el escritorio:
@@ -67,7 +68,9 @@ A primera vista, solo el documento y una barra fina.
 
 ### F-04 Buscar
 - Ctrl+F lleva al campo de búsqueda de la barra.
-- Se busca en todo el documento activo, sin distinguir mayúsculas ni acentos: «busqueda» encuentra «Búsqueda».
+- Se busca en todo el documento activo, sin distinguir mayúsculas ni acentos:
+  - las tildes y la diéresis se ignoran: «busqueda» encuentra «Búsqueda», y «pinguino», «pingüino»;
+  - la ñ y la Ñ son letras propias, no una n con acento: «ano» no encuentra «año».
 - Resultados:
   - todas las coincidencias de las páginas a la vista, resaltadas, y la actual con un resaltado distinto;
   - «n de m»;
@@ -156,7 +159,8 @@ El mantenedor revisó y aprobó la maqueta el 2026-12-03 (brief §5).
 - **Tipografía de la interfaz:** la del sistema (`system-ui`). Ninguna fuente empaquetada.
 - **Barra:**
   - 40 px de alto, fondo de superficie y un borde inferior fino;
-  - pestañas como lengüetas: la activa toma el fondo del área de lectura; cada una con su nombre recortado con puntos suspensivos y su ×;
+  - pestañas como lengüetas, cada una con su nombre recortado con puntos suspensivos y su ×;
+  - la activa toma el fondo del área de lectura y lleva arriba una raya de 2 px del color de acento, para que su estado tenga al menos 3:1 frente a la barra (WCAG 1.4.11);
   - a la derecha, en este orden: buscar, zum y menú (icono de tres rayas).
 - **Buscar:**
   - campo fijo de unos 220 px, con icono de lupa y el texto «Buscar»;
@@ -251,6 +255,7 @@ El mantenedor revisó y aprobó la maqueta el 2026-12-03 (brief §5).
   - En el escritorio, aceptar abre el navegador del sistema: a mano, una vez.
 - **CA8 (F-04):**
   - Ctrl+F y «busqueda» encuentran en el fixture las apariciones de «Búsqueda» y «búsqueda», con «n de m» correcto.
+  - «año» encuentra las apariciones de «año» y «AÑO», y «ano» no encuentra ninguna.
   - Enter y Shift+Enter las recorren, con vuelta al principio, y las coincidencias de la página a la vista quedan resaltadas.
   - Esc lo quita todo.
   - En el PDF de 1.000 páginas, el primer resultado se ve en menos de 2 s (humo). Mientras busca, ningún hueco entre fotogramas (`requestAnimationFrame`) pasa de 200 ms. El tiempo total real va al reporte.

@@ -21,6 +21,7 @@ const FPDF_NO_INCREMENTAL = 2;
 const FPDF_ANNOT_HIGHLIGHT = 9;
 const FPDFANNOT_COLORTYPE_COLOR = 0;
 const FPDF_ANNOT_FLAG_PRINT = 1 << 2;
+const FILEIDTYPE_PERMANENT = 0;
 const OPAQUE_WHITE = 0xffffffff;
 
 const SUBTYPES = [
@@ -128,6 +129,22 @@ export class Core {
     const id = this.nextId++;
     this.docs.set(id, { doc, data });
     return { id, pageCount };
+  }
+
+  /** Primer elemento del /ID del trailer (el permanente, que no cambia al guardar), en hexadecimal;
+   *  `null` si el documento no lo tiene. Identifica el documento en recientes (ADR-004). */
+  fileId(id: DocumentId): string | null {
+    const { doc } = this.entry(id);
+    const length = this.m.FPDF_GetFileIdentifier(doc, FILEIDTYPE_PERMANENT, 0, 0);
+    if (length <= 1) return null; // solo el NUL final: no hay /ID
+    const ptr = this.alloc(length);
+    try {
+      this.m.FPDF_GetFileIdentifier(doc, FILEIDTYPE_PERMANENT, ptr, length);
+      const bytes = this.heap().subarray(ptr, ptr + length - 1);
+      return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    } finally {
+      this.free(ptr);
+    }
   }
 
   pageSizes(id: DocumentId): Size[] {

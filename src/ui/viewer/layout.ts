@@ -62,6 +62,23 @@ function lastStartingBefore(l: Layout, y: number): number {
   return low;
 }
 
+/** Posición en el documento para un desplazamiento: la página que ocupa el borde superior de la vista
+ *  y qué parte de ella queda por encima, en fracción de su alto (F-07). No depende del zum. */
+export function positionAt(l: Layout, scrollTop: number): { page: number; offset: number } {
+  if (l.tops.length === 0) return { page: 0, offset: 0 };
+  const page = firstEndingAfter(l, scrollTop);
+  const height = l.heights[page];
+  return { page, offset: height > 0 ? (scrollTop - l.tops[page]) / height : 0 };
+}
+
+/** Desplazamiento que deja la vista en una posición guardada. */
+export function scrollTopFor(l: Layout, position: { page: number; offset: number }): number {
+  const n = l.tops.length;
+  if (n === 0) return 0;
+  const page = Math.min(n - 1, Math.max(0, Math.floor(position.page)));
+  return l.tops[page] + position.offset * l.heights[page];
+}
+
 /** Índices (desde 0, inclusivos) de las páginas que se montan en el DOM. */
 export function mountedPages(
   l: Layout,

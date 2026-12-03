@@ -1,5 +1,46 @@
 # Changelog
 
+## 2026-12-03 — H1, tramo 1: abrir, pestañas y recientes (spec 001, T-01 a T-15)
+
+**Hecho.**
+- Spec y tareas (cambios tras aprobarla, del arquitecto con el mantenedor):
+  - F-04 y CA8: la ñ es letra propia, y la normalización la protege antes de quitar las marcas combinantes;
+  - «Aspecto» y T-10: raya superior de 2 px de acento en la pestaña activa, con ≥ 3:1 frente a la barra (T-08 lo comprueba).
+- Firefox en Playwright, local y CI (T-01).
+- `tools/cdp.mjs`, sacado de `measure-desktop.mjs`, y `tools/desktop-checks.mjs`: 10 comprobaciones con nombre, en el paso «escritorio» de la suite detrás de la medida (T-02).
+- Fixture `contrasena.pdf` (AES-128, /ID fijo); el motor recibe la contraseña y lee el `/ID` con `fileId` (T-03, T-04).
+- Rust (T-05, T-06):
+  - rutas permitidas (D-01 ampliada a la lectura);
+  - diálogos de abrir y guardar como órdenes de Rust;
+  - recientes y ajustes en JSON v1 en la carpeta de datos (`PDEFINITIVE_DATA_DIR` la cambia para las pruebas);
+  - instancia única;
+  - guardado de la posición al cerrar la ventana.
+- `Platform` de H1 (T-07):
+  - web: IndexedDB, `DataTransfer`;
+  - escritorio: órdenes de Rust y el evento `open-request`;
+  - fuera, el paquete npm `@tauri-apps/plugin-dialog`.
+- Interfaz (T-08 a T-14):
+  - tokens de tema y su test de contraste, y tabla única de atajos;
+  - barra de 40 px con pestañas y menú, pantalla vacía con zona de soltar y recientes;
+  - diálogo de contraseña;
+  - posición por pestaña y en recientes, y un fallo que se queda en su pestaña.
+- Dos fallos encontrados por los tests:
+  - el visor perdía la posición si se cambiaba de pestaña antes del siguiente fotograma;
+  - en una ventana estrecha, la posición restaurada se desplazaba al aparecer la barra de desplazamiento. Ahora la vista conserva su sitio en el documento cuando cambia el ancho.
+
+**Probado.**
+- `pnpm test:rapido`: 88/88. `cargo test`: 16/16. `cargo fmt --check`: limpio.
+- Playwright: 72/72 (Chromium, Firefox y WebKit, con corpus), dentro de la suite completa.
+- Comprobaciones de escritorio: 10/10.
+- `pnpm test` completo: 471 s. Falla el paso «escritorio» por RNF-03 (pico 700 MB; el límite es < 700).
+  - Repetida una vez, la medida da un pico de 666 MB.
+  - Los picos de H1 quedan unos 35 MB por encima de los de H0 (633–663 MB), todo en el proceso GPU; el reposo a 60 s no cambia (237–240 MB).
+
+**Queda abierto.**
+- RNF-03: el margen del pico casi ha desaparecido, y la causa no se ha encontrado. CA5 (tramo 2) mide además con miniaturas y zum máximo.
+- A mano: soltar un PDF desde el Explorador de Windows (CA2) y revisión visual de la barra, el menú, la pantalla vacía y el diálogo.
+- `Cargo.toml` declara `rust-version = "1.85"`, pero Tauri 2.13 ya pide 1.92 y el plugin de diálogo 1.94.
+
 ## 2026-12-03 — H0: cierre (spec 000)
 
 **Hecho.**

@@ -64,6 +64,7 @@ export class EngineError extends Error {
 /** Operaciones del Worker: nombre → [argumentos, resultado]. */
 export interface Operations {
   open: [{ data: ArrayBuffer; password?: string }, OpenDocument];
+  fileId: [{ id: DocumentId }, string | null];
   pageSizes: [{ id: DocumentId }, Size[]];
   render: [{ id: DocumentId; page: number; scale: number }, ImageBitmap];
   createHighlight: [{ id: DocumentId; page: number; rects: Rect[]; color: Color }, void];

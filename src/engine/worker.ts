@@ -45,6 +45,8 @@ async function execute(c: Core, p: OpRequest): Promise<[unknown, Transferable[]]
       const a = p.args as Operations['open'][0];
       return [c.open(new Uint8Array(a.data), a.password), []];
     }
+    case 'fileId':
+      return [c.fileId((p.args as Operations['fileId'][0]).id), []];
     case 'pageSizes':
       return [c.pageSizes((p.args as Operations['pageSizes'][0]).id), []];
     case 'render': {

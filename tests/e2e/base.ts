@@ -1,6 +1,16 @@
-import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  appendFileSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { test as base, expect, type Page } from '@playwright/test';
+import type { Engine } from '../../src/engine/engine';
 
 export const ROOT = join(import.meta.dirname, '..', '..');
 export const FIXTURES = join(ROOT, 'fixtures');
@@ -14,7 +24,14 @@ export const MARK_ENGINE_READY = 'pdefinitive:engine-ready';
  * CA5, en todos los tests: toda petición del navegador (páginas y Workers) es del propio origen.
  * Se escucha en el contexto para no perder las del Worker del motor.
  */
-export const test = base.extend<{ requests: string[] }>({
+export const test = base.extend<{ requests: string[]; tmp: string }>({
+  // Carpeta temporal propia del test, con copias de los fixtures; se borra al terminar.
+  // eslint-disable-next-line no-empty-pattern -- Playwright exige el patrón de objeto en una fixture
+  tmp: async ({}, use) => {
+    const dir = mkdtempSync(join(tmpdir(), 'pdefinitive-e2e-'));
+    await use(dir);
+    rmSync(dir, { recursive: true, force: true });
+  },
   requests: [
     async ({ context, baseURL }, use) => {
       const urls: string[] = [];
@@ -29,12 +46,139 @@ export const test = base.extend<{ requests: string[] }>({
 });
 export { expect };
 
-export async function openPdf(page: Page, path: string): Promise<void> {
-  const [chooser] = await Promise.all([
-    page.waitForEvent('filechooser'),
-    page.getByRole('button', { name: 'Abrir', exact: true }).click(),
-  ]);
+/** Abre un PDF por el diálogo: con Ctrl+O (por defecto), con el botón de la pantalla vacía o desde
+ *  el menú. */
+export async function openPdf(
+  page: Page,
+  path: string,
+  via: 'shortcut' | 'button' | 'menu' = 'shortcut',
+): Promise<void> {
+  const trigger = async () => {
+    if (via === 'button') await page.getByRole('button', { name: 'Abrir…', exact: true }).click();
+    else if (via === 'menu') {
+      await page.getByRole('button', { name: 'Menú' }).click();
+      await page.getByRole('menuitem', { name: /^Abrir…/ }).click();
+    } else await page.keyboard.press('Control+O');
+  };
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), trigger()]);
   await chooser.setFiles(path);
+}
+
+/** Abre un PDF sin contraseña y espera a que su pestaña sea la activa y su primera página esté
+ *  pintada (no la del documento que estaba antes). */
+export async function openPainted(
+  page: Page,
+  path: string,
+  via: 'shortcut' | 'button' | 'menu' = 'shortcut',
+): Promise<void> {
+  await openPdf(page, path, via);
+  await expect(page.getByRole('tab', { selected: true })).toHaveText(basename(path));
+  await expect(viewer(page)).toHaveAttribute('aria-label', `Documento ${basename(path)}`);
+  await waitPainted(page, 1);
+}
+
+/** Suelta un fichero sobre la ventana, como al arrastrarlo desde el sistema (`DataTransfer`). */
+export async function dropFile(
+  page: Page,
+  path: string,
+  { name = basename(path), type = 'application/pdf', lastModified = 1_767_225_600_000 } = {},
+): Promise<void> {
+  const bytes = Array.from(readFileSync(path));
+  const dataTransfer = await page.evaluateHandle(
+    ({ bytes, name, type, lastModified }) => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(bytes)], name, { type, lastModified }));
+      return dt;
+    },
+    { bytes, name, type, lastModified },
+  );
+  for (const event of ['dragenter', 'dragover', 'drop']) {
+    await page.dispatchEvent('body', event, { dataTransfer });
+  }
+  await dataTransfer.dispose();
+}
+
+/** Nombres de las pestañas, en orden, y la activa. */
+export async function tabState(page: Page): Promise<{ names: string[]; active: string | null }> {
+  const tabs = page.getByRole('tab');
+  const names = await tabs.allInnerTexts();
+  // Sin plazo propio, `innerText()` esperaría a que hubiera una activa: se cuenta antes.
+  const selected = page.getByRole('tab', { selected: true });
+  const active = (await selected.count()) > 0 ? (await selected.innerText()).trim() : null;
+  return { names: names.map((n) => n.trim()), active };
+}
+
+/** El área de lectura (la región desplazable del documento activo). */
+export function viewer(page: Page) {
+  return page.locator('.viewer');
+}
+
+/** Desplaza el documento activo hasta dejar arriba la página `number` (desde 1), más `extra` px. */
+export async function scrollToPage(page: Page, number: number, extra = 0): Promise<number> {
+  return page.evaluate(
+    async ({ number, extra }) => {
+      // El visor se busca en cada vuelta: al cambiar de documento, el anterior sale del DOM.
+      const v = () => document.querySelector<HTMLElement>('.viewer')!;
+      const frame = () => new Promise((r) => requestAnimationFrame(r));
+      const find = () => document.querySelector<HTMLElement>(`[data-page="${number}"]`);
+      // Las páginas se montan al acercarse a la vista: se avanza hasta que exista.
+      for (let i = 0; !find(); i++) {
+        if (i > 200) throw new Error(`la página ${number} no llega a montarse`);
+        const first = Number(document.querySelector('[data-page]')?.getAttribute('data-page') ?? 1);
+        v().scrollTop += (first < number ? 0.9 : -0.9) * v().clientHeight;
+        await frame();
+        await frame();
+      }
+      v().scrollTop = find()!.offsetTop + extra;
+      await frame();
+      return v().scrollTop;
+    },
+    { number, extra },
+  );
+}
+
+/** Página (desde 0) guardada en IndexedDB para un reciente, leída sin pasar por la app. Sirve para
+ *  esperar a que la escritura, que es asíncrona, haya terminado antes de recargar. */
+export function storedPage(page: Page, name: string): Promise<number | null> {
+  return page.evaluate(
+    (name) =>
+      new Promise<number | null>((resolve) => {
+        const request = indexedDB.open('pdefinitive');
+        // Si la base aún no existe, no se crea aquí: la app la crea con su almacén.
+        request.onupgradeneeded = () => request.transaction?.abort();
+        request.onsuccess = () => {
+          const db = request.result;
+          if (!db.objectStoreNames.contains('data')) return resolve(null);
+          const get = db.transaction('data').objectStore('data').get('recent');
+          get.onsuccess = () => {
+            const entries = (get.result?.entries ?? []) as {
+              name: string;
+              position: { page: number } | null;
+            }[];
+            resolve(entries.find((e) => e.name === name)?.position?.page ?? null);
+          };
+          get.onerror = () => resolve(null);
+        };
+        request.onerror = () => resolve(null);
+      }),
+    name,
+  );
+}
+
+/** Copia de un fixture en una carpeta temporal (los tests nunca tocan fixtures/). */
+export function fixtureCopy(dir: string, fixture: string, name = fixture): string {
+  const target = join(dir, name);
+  copyFileSync(join(FIXTURES, fixture), target);
+  return target;
+}
+
+export interface HarnessWindow {
+  __harness: {
+    engine: Engine;
+    docId: () => number | null;
+    tabs: () => { docId: number; name: string; key: string }[];
+    savedPosition: () => Promise<{ page: number; offset: number; zoom: unknown } | null>;
+  };
 }
 
 export function pdfPage(page: Page, number: number) {

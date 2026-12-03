@@ -1,5 +1,14 @@
 import { describe, expect, test } from 'vitest';
-import { GAP, MARGIN, MAX_PAGES_IN_DOM, MAX_SCALE, computeLayout, mountedPages } from './layout';
+import {
+  GAP,
+  MARGIN,
+  MAX_PAGES_IN_DOM,
+  MAX_SCALE,
+  computeLayout,
+  mountedPages,
+  positionAt,
+  scrollTopFor,
+} from './layout';
 
 const letter = { width: 612, height: 792 };
 const thousand = Array.from({ length: 1005 }, () => letter);
@@ -43,6 +52,24 @@ describe('layout', () => {
       expect(max).toBeLessThanOrEqual(MAX_PAGES_IN_DOM);
       expect(last).toBe(1004);
     }
+  });
+
+  test('position (page and offset) round-trips to the same scroll offset', () => {
+    const l = computeLayout(thousand, 800);
+    for (const y of [0, 5, l.tops[2], l.tops[2] + 300, l.tops[3] - GAP / 2, l.tops[700] + 1]) {
+      const p = positionAt(l, y);
+      expect(Math.abs(scrollTopFor(l, p) - y), `y=${y}`).toBeLessThan(0.5);
+    }
+    expect(positionAt(l, l.tops[2])).toEqual({ page: 2, offset: 0 });
+    expect(positionAt(l, l.tops[2] + l.heights[2] / 2)).toEqual({ page: 2, offset: 0.5 });
+  });
+
+  test('the same position keeps the same page at the top with another width', () => {
+    const p = positionAt(computeLayout(thousand, 800), computeLayout(thousand, 800).tops[40] + 100);
+    const narrow = computeLayout(thousand, 500);
+    const y = scrollTopFor(narrow, p);
+    expect(positionAt(narrow, y).page).toBe(40);
+    expect(scrollTopFor(narrow, { page: 5000, offset: 0 })).toBe(narrow.tops[1004]); // fuera de rango
   });
 
   test('a view in the middle mounts the page in sight', () => {
