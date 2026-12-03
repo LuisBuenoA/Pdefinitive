@@ -1,7 +1,7 @@
 # Pdefinitive — Decisiones de arquitectura (ADR)
 
 > **Regla:** ningún diseño de una funcionalidad contradice una ADR ACEPTADA. Cambiar una ADR aceptada exige una nueva que la sustituya, nunca editar la original en silencio.
-> Las ADR marcadas PROPUESTA pasan a ACEPTADA cuando H0 las confirme sobre la app que corre.
+> Las ADR marcadas PROPUESTA pasan a ACEPTADA cuando se confirman sobre la app que corre: en H0 o en la funcionalidad que las implementa.
 
 | ADR | Título | Estado |
 |---|---|---|

@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-03 — H0: cierre (spec 000)
+
+**Hecho.**
+- Primer push a origin, con autor `77957036+LuisBuenoA@users.noreply.github.com` en todos los commits: el historial se reescribió antes de publicarlo.
+- `AGENTS.md`: la línea de la suite completa nombra el paso de medida de escritorio (solo Windows; en la CI se salta).
+- `docs/adr.md`: la segunda línea del encabezado dice que una ADR PROPUESTA pasa a ACEPTADA cuando se confirma sobre la app que corre, en H0 o en la funcionalidad que la implementa. No cambia ningún estado ni ningún ADR.
+- `tasks.md`, deuda D-04 (antes de H2): ADR-003 pide comprobar que el resultado abre antes de renombrar, y el guardado de escritorio no lo hace.
+
+**Probado.**
+- `pnpm test:rapido`: 35/35.
+- CI, run 47132477796 (commit `d398bbb`):
+  - en verde: suite rápida + Playwright (Ubuntu), licencias, Tauri Ubuntu y Tauri Windows;
+  - Tauri macOS, cancelado sin llegar a ejecutar ningún paso: GitHub no encontró runner («The job was not acquired by Runner of type hosted even after multiple attempts», con aviso de falta de capacidad en macOS arm64);
+  - `ci.yml` no cambia: el push de este commit relanza la CI.
+
 ## 2026-12-03 — H0: comentarios en español, rutas de las ADR, `Unknown(n)` y RNF-03 con 2.010 páginas (spec 000)
 
 **Hecho.**

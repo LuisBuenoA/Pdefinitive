@@ -8,7 +8,7 @@ Documentos rectores: `docs/constitucion.md`, `docs/brief.md`, `docs/adr.md`. Lé
 - Web en desarrollo: `pnpm dev`
 - Escritorio en desarrollo: `pnpm tauri dev` (no termina solo; se comprueba que arranca, no por código de salida)
 - Suite rápida, tras cada cambio (< 1 min): `pnpm test:rapido` → lint, `tsc --noEmit`, vitest.
-- Suite completa, al cerrar una funcionalidad (< 10 min): `pnpm test` → la rápida, más build web, Playwright sobre el build web en Chromium y WebKit, comprobación de licencias (ADR-005) y `pnpm tauri build --no-bundle`.
+- Suite completa, al cerrar una funcionalidad (< 10 min): `pnpm test` → la rápida, más build web, Playwright sobre el build web en Chromium y WebKit, comprobación de licencias (ADR-005), `pnpm tauri build --no-bundle` y medida de la app de escritorio (`tools/measure-desktop.mjs`; solo Windows, en la CI se salta).
 - Lint y formato: `pnpm lint`
 
 ## Estructura
