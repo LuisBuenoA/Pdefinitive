@@ -17,7 +17,7 @@ describe('WriteError', () => {
     expect(WriteError.from(new Error('disco lleno')).code).toBe('other');
     expect(WriteError.from(new Error('disco lleno')).message).toBe('disco lleno');
     expect(WriteError.from({ code: 'invented' }).code).toBe('other');
-    expect(WriteError.from('texto').code).toBe('other');
+    expect(WriteError.from('text').code).toBe('other');
     expect(WriteError.from(null).code).toBe('other');
   });
 });

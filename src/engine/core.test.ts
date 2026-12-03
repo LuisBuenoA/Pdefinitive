@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { beforeAll, describe, expect, test } from 'vitest';
 import { init } from '@embedpdf/pdfium';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { Core } from './core';
+import { Core, subtypeName } from './core';
 import { EngineError } from './protocol';
 
 const ROOT = join(import.meta.dirname, '..', '..');
@@ -63,6 +63,12 @@ describe('engine core', () => {
     const { id, pageCount } = core.open(readFixture('varias-paginas.pdf'));
     expect(pageCount).toBe(12);
     core.close(id);
+  });
+
+  test('annotation subtypes: PDFium names, and Unknown(n) outside its table', () => {
+    expect(subtypeName(9)).toBe('Highlight');
+    expect(subtypeName(0)).toBe('Unknown');
+    expect(subtypeName(99)).toBe('Unknown(99)');
   });
 
   test('page and document errors', () => {

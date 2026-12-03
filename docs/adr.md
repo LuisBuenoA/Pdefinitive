@@ -21,8 +21,8 @@
   - Web: el mismo build de Vite, estático, sin servidor.
   - Móvil (más adelante): Tauri 2 para Android e iOS con la misma interfaz.
 - **Estructura:**
-  - `src/motor/`: el Worker con PDFium y su API tipada. Único sitio que importa `@embedpdf/pdfium`.
-  - `src/plataforma/`: interfaz `Plataforma` (abrir, guardar, guardar como, recientes, ajustes, firmas guardadas) con dos implementaciones: `tauri.ts` y `web.ts`. La interfaz no sabe en cuál corre.
+  - `src/engine/`: el Worker con PDFium y su API tipada. Único sitio que importa `@embedpdf/pdfium`.
+  - `src/platform/`: interfaz `Platform` (abrir, guardar, guardar como, recientes, ajustes, firmas guardadas) con dos implementaciones: `tauri.ts` y `web.ts`. La interfaz no sabe en cuál corre.
   - `src/ui/`: componentes Svelte.
   - `src-tauri/`: configuración y plugins; Rust mínimo.
 - **Descartado:**
@@ -42,7 +42,7 @@
   - *Visor completo de EmbedPDF:* acopla la interfaz a su diseño y concentra el riesgo de un proyecto joven.
   - *Compilar PDFium a WASM nosotros:* cadena de compilación de Google, inasumible para una persona.
   - *MuPDF:* AGPL.
-- **Riesgo y salida:** si `@embedpdf/pdfium` se abandona, el contrato de `src/motor/` no cambia: se sustituye por otra compilación de PDFium a WASM.
+- **Riesgo y salida:** si `@embedpdf/pdfium` se abandona, el contrato de `src/engine/` no cambia: se sustituye por otra compilación de PDFium a WASM.
 - **H0 confirma:** primera página < 1 s con el PDF de 1.000 páginas; guardado de una anotación visible en Edge; el mismo código en la web y en el escritorio.
 
 ## ADR-003 — Qué se guarda en el PDF y cómo
@@ -59,7 +59,7 @@
   - ajustes (tema, idioma, zum por defecto…);
   - recientes con la posición de cada documento, identificado por el `/ID` del PDF y, si no lo tiene, por ruta, tamaño y fecha;
   - firmas guardadas (imágenes PNG).
-- **Dónde:** escritorio, el directorio de datos de la app que da Tauri; web, IndexedDB. Siempre a través de `Plataforma`.
+- **Dónde:** escritorio, el directorio de datos de la app que da Tauri; web, IndexedDB. Siempre a través de `Platform`.
 - **Sin base de datos en la fase 1.** La fase 2 decidirá si la necesita.
 
 ## ADR-005 — Licencias admitidas

@@ -21,7 +21,7 @@ Documentos rectores: `docs/constitucion.md`, `docs/brief.md`, `docs/adr.md`. Lé
 - `corpus/`: PDF reales del mantenedor, fuera de git (`.gitignore`). Los tests que lo usan se saltan si no existe.
 
 ## Estilo
-- Código, identificadores y commits en inglés. Documentación, specs y comunicación en español.
+- Código, identificadores y commits en inglés, salvo los comentarios del código, que van en español. Documentación, specs y comunicación en español.
 - Textos de interfaz por i18n (es/en) desde el primer componente.
 - Rutas a través de `Platform`; nunca rutas absolutas ni separadores fijos.
 

@@ -30,6 +30,12 @@ const SUBTYPES = [
   'ThreeD', 'RichMedia', 'XFAWidget', 'Redact',
 ] as const; // prettier-ignore
 
+/** Nombre del subtipo de anotación de PDFium. Un dato, no un texto: si llega a la interfaz, pasa por
+ *  i18n. Un número fuera de la tabla (una versión de PDFium más nueva) queda como `Unknown(n)`. */
+export function subtypeName(subtype: number): string {
+  return SUBTYPES[subtype] ?? `Unknown(${subtype})`;
+}
+
 /** Límite de píxeles de un mapa de bits pintado (≈ 8.000 × 8.000): evita agotar la memoria del WASM. */
 export const MAX_PIXELS = 64_000_000;
 
@@ -242,7 +248,7 @@ export class Core {
         if (!annot) continue;
         const subtype = this.m.FPDFAnnot_GetSubtype(annot);
         this.m.FPDFPage_CloseAnnot(annot);
-        list.push({ subtype: SUBTYPES[subtype] ?? `Desconocido(${subtype})` });
+        list.push({ subtype: subtypeName(subtype) });
       }
       return list;
     });

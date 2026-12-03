@@ -61,7 +61,7 @@ describe('licenses (ADR-005, ADR-006)', () => {
     expect(allowed('MPL-2.0', { hasPatches: false })).toBe(true);
     expect(allowed('MPL-2.0', { hasPatches: true })).toBe(false);
     expect(allowed('OFL-1.1', { name: '@fontsource/inter' })).toBe(true);
-    expect(allowed('OFL-1.1', { name: 'una-biblioteca' })).toBe(false);
+    expect(allowed('OFL-1.1', { name: 'some-library' })).toBe(false);
   });
 
   test('precedence: AND before OR', () => {

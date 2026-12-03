@@ -1,6 +1,6 @@
 // Pruebas sobre la app de escritorio que corre. Solo Windows (WebView2, por CDP).
 //   node tools/measure-desktop.mjs [--mode release|dev] [--phase all|performance|write]
-//                                  [--pdf RUTA] [--dump] [--output .arnes/h0-escritorio-<mode>.json]
+//                                  [--pdf RUTA] [--dump] [--output .arnes/h0-desktop-<mode>.json]
 // release: src-tauri/target/release/pdefinitive.exe (antes: `pnpm tauri build --no-bundle`).
 // dev: `pnpm tauri dev` con el PDF como argumento de la app (solo la fase de rendimiento).
 // Fase de rendimiento, «performance» (CA1, CA2; RNF-03): abre el PDF por argumento («Abrir con»),
@@ -45,7 +45,7 @@ const option = (name, fallback) => {
 const mode = option('--mode', 'release');
 const phase = option('--phase', 'all');
 const pdf = resolve(option('--pdf', join(ROOT, 'corpus', 'derivado', 'pdf-cervantes-mil-paginas.pdf')));
-const output = resolve(ROOT, option('--output', `.arnes/h0-escritorio-${mode}.json`));
+const output = resolve(ROOT, option('--output', `.arnes/h0-desktop-${mode}.json`));
 const PORT = 9333;
 const MAX_PAGES_IN_DOM = 10;
 // RNF-03 (brief.md).
@@ -403,7 +403,7 @@ async function runPerformancePhase(app, result, keepBrowser) {
 async function writePhase() {
   // Los tests nunca tocan fixtures/: copia en un temporal, con un nombre no ASCII (pasa por x-path).
   const tempDir = mkdtempSync(join(tmpdir(), 'pdefinitive-ca3-'));
-  const copy = join(tempDir, 'copia á.pdf');
+  const copy = join(tempDir, 'copy á.pdf');
   copyFileSync(join(ROOT, 'fixtures', 'varias-paginas.pdf'), copy);
   const original = readFileSync(copy);
   const app = launch(copy);
@@ -516,7 +516,7 @@ async function writePhase() {
       const id = docId();
       await engine.createHighlight(id, 0, [${JSON.stringify(RECT)}], ${JSON.stringify(YELLOW)});
       const bytes = await engine.save(id, { incremental: true });
-      return { ok: await platform.saveAs(bytes, 'copia á.pdf'), bytes: bytes.length };
+      return { ok: await platform.saveAs(bytes, 'copy á.pdf'), bytes: bytes.length };
     })()`);
     await cdp.send('Fetch.disable', {}, pageSession);
     result.save.dialogs_replaced = dialogs;

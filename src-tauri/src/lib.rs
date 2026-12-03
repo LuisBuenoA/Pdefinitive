@@ -166,13 +166,13 @@ mod tests {
 
     const ORIGINAL: &[u8] = b"%PDF-1.7 original \x00\xff bytes";
 
-    /// Carpeta temporal propia de cada test, con un `documento á.pdf` que contiene ORIGINAL.
+    /// Carpeta temporal propia de cada test, con un `document á.pdf` que contiene ORIGINAL.
     fn setup(test: &str) -> (PathBuf, PathBuf) {
         let folder =
             std::env::temp_dir().join(format!("pdefinitive-{}-{test}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        let target = folder.join("documento á.pdf");
+        let target = folder.join("document á.pdf");
         std::fs::write(&target, ORIGINAL).unwrap();
         (folder, target)
     }
@@ -195,23 +195,23 @@ mod tests {
 
     #[test]
     fn atomic_write_replaces_and_leaves_no_temp_files() {
-        let (folder, target) = setup("sustituye");
-        write_atomically(&target, b"nuevo").unwrap();
-        assert_eq!(std::fs::read(&target).unwrap(), b"nuevo");
-        assert_eq!(listing(&folder), ["documento á.pdf"]);
+        let (folder, target) = setup("replaces");
+        write_atomically(&target, b"new").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert_eq!(listing(&folder), ["document á.pdf"]);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
     fn failure_between_temp_and_rename_leaves_original_intact() {
-        let (folder, target) = setup("fallo");
+        let (folder, target) = setup("failure");
         let mut temp_seen = None;
-        let result = write_atomically_with(&target, b"nuevo contenido", |temp| {
+        let result = write_atomically_with(&target, b"new content", |temp| {
             // El fallo llega con el temporal ya escrito y volcado a disco.
             temp_seen = Some(std::fs::read(temp).unwrap());
             Err(std::io::Error::other("fallo simulado antes de renombrar"))
         });
-        assert_eq!(temp_seen.as_deref(), Some(&b"nuevo contenido"[..]));
+        assert_eq!(temp_seen.as_deref(), Some(&b"new content"[..]));
         let error = result.unwrap_err();
         assert_eq!(error.code, WriteErrorCode::Other);
         assert!(error.detail.contains("fallo simulado"), "{error}");
@@ -222,7 +222,7 @@ mod tests {
         );
         assert_eq!(
             listing(&folder),
-            ["documento á.pdf"],
+            ["document á.pdf"],
             "sin temporales huérfanos"
         );
         std::fs::remove_dir_all(&folder).unwrap();
@@ -230,19 +230,19 @@ mod tests {
 
     #[test]
     fn read_only_target_clear_error_and_original_intact() {
-        let (folder, target) = setup("solo-lectura");
+        let (folder, target) = setup("read-only");
         let mut permissions = std::fs::metadata(&target).unwrap().permissions();
         permissions.set_readonly(true);
         std::fs::set_permissions(&target, permissions).unwrap();
 
-        let error = write_atomically(&target, b"nuevo").unwrap_err();
+        let error = write_atomically(&target, b"new").unwrap_err();
         assert_eq!(error.code, WriteErrorCode::ReadOnly);
         assert!(
-            error.detail.contains("documento á.pdf") && error.detail.contains("solo lectura"),
+            error.detail.contains("document á.pdf") && error.detail.contains("solo lectura"),
             "{error}"
         );
         assert_eq!(std::fs::read(&target).unwrap(), ORIGINAL);
-        assert_eq!(listing(&folder), ["documento á.pdf"]);
+        assert_eq!(listing(&folder), ["document á.pdf"]);
         // Serializado para la interfaz: código estable en snake_case.
         assert!(serde_json::to_string(&error)
             .unwrap()
@@ -257,18 +257,18 @@ mod tests {
     #[test]
     fn locked_target_clear_error_and_original_intact() {
         use std::os::windows::fs::OpenOptionsExt;
-        let (folder, target) = setup("bloqueado");
+        let (folder, target) = setup("locked");
         let lock = std::fs::OpenOptions::new()
             .read(true)
             .share_mode(0)
             .open(&target)
             .unwrap();
 
-        let error = write_atomically(&target, b"nuevo").unwrap_err();
+        let error = write_atomically(&target, b"new").unwrap_err();
         assert_eq!(error.code, WriteErrorCode::Locked, "{error}");
         assert_eq!(
             listing(&folder),
-            ["documento á.pdf"],
+            ["document á.pdf"],
             "sin temporales huérfanos"
         );
 

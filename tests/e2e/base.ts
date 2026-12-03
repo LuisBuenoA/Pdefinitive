@@ -55,9 +55,9 @@ export async function firstPageMs(page: Page): Promise<number> {
   return page.evaluate((m) => performance.getEntriesByName(m)[0].duration, MEASURE_FIRST_PAGE);
 }
 
-/** Añade una cifra para el reporte a `.arnes/h0-cifras.jsonl` (una línea por medida). */
+/** Añade una cifra para el reporte a `.arnes/h0-figures.jsonl` (una línea por medida). */
 export function recordFigure(browser: string, key: string, value: unknown): void {
   mkdirSync(OUT_DIR, { recursive: true });
   const line = { date: new Date().toISOString(), browser, key, value };
-  appendFileSync(join(OUT_DIR, 'h0-cifras.jsonl'), JSON.stringify(line) + '\n');
+  appendFileSync(join(OUT_DIR, 'h0-figures.jsonl'), JSON.stringify(line) + '\n');
 }

@@ -1,5 +1,45 @@
 # Changelog
 
+## 2026-12-03 — H0: comentarios en español, rutas de las ADR, `Unknown(n)` y RNF-03 con 2.010 páginas (spec 000)
+
+**Hecho.**
+- `AGENTS.md`: los comentarios del código van en español. La regla está junto a la de identificadores en inglés y la de documentación en español.
+- `docs/adr.md`: rutas y nombres del renombrado en ADR-001, ADR-002 y ADR-004, sin cambiar ningún estado, decisión ni texto:
+  - `src/motor/` pasa a `src/engine/`;
+  - `src/plataforma/` pasa a `src/platform/`;
+  - `Plataforma` pasa a `Platform`.
+- Valores de datos en inglés:
+  - `core.ts`: el subtipo de una anotación que no está en la tabla de PDFium pasa de `Desconocido(n)` a `Unknown(n)` (`subtypeName`, con test). No llega a la interfaz.
+  - Nombres y datos de prueba: `copy á.pdf` (measure-desktop), `document á.pdf` y las carpetas temporales de `cargo test`, `varias-paginas-annotated.pdf` (e2e), `some-library` y `text` (vitest).
+  - Salidas en `.arnes/`: `h0-figures.jsonl` (antes `h0-cifras.jsonl`) y `h0-desktop-<mode>.json` (antes `h0-escritorio-<mode>.json`).
+  - Se mantienen:
+    - los mensajes de error y de consola, porque son textos, no datos;
+    - `.arnes\h0-anotado.pdf`, que cita CA3 en `spec.md`;
+    - los scripts de `package.json` y los pasos de la suite, que son órdenes que se escriben a mano (`test:rapido`, «escritorio»);
+    - los nombres de los fixtures y del corpus.
+- `tools/double-pdf.mjs` (pdf-lib, ya dependencia de desarrollo): concatena un PDF consigo mismo.
+  - Genera `corpus/derivado/pdf-cervantes-mil-paginas-x2.pdf`, de 2.010 páginas, fuera de git.
+  - Mantiene la estructura del original (tabla xref clásica, sin flujos de objetos), así que pesa el doble: 1.204 KB frente a 598 KB.
+  - Es una medida puntual: no forma parte de la suite.
+
+**Probado.**
+- `pnpm test:rapido`: 35/35.
+- `pnpm test` completo en verde (357 s): Playwright 20/20, licencias OK y «escritorio» OK (abierto 232 MB, pico 629 MB, reposo a 60 s 231 MB).
+- `cargo test`: 4/4.
+- RNF-03, «no crece con el tamaño del documento»: una medida en release de cada PDF, con el mismo recorrido de ida y vuelta (MB, Private Bytes del árbol):
+
+  | PDF | Abierto | Pico ida | Pico vuelta | Reposo 20 s | Reposo 60 s |
+  |---|---|---|---|---|---|
+  | 1.005 páginas | 238 | 633 | 630 | 526 | 237 |
+  | 2.010 páginas | 231 | 663 | 630 | 528 | 236 |
+
+  - Cumple. El pico con 2.010 páginas supera al de 1.005 en un 4,7 % (límite: 10 %), y el reposo a 60 s se queda en 236 MB (límite: 400 MB).
+  - El exceso es un pico en los primeros 8 s de la ida. En la segunda mitad de la ida el máximo es 627 MB, y en la vuelta, 630 MB.
+  - En los dos recorridos, nunca hay más de 4 páginas en el DOM.
+
+**Abierto.**
+- CA6: origin sigue vacío (sin ramas y sin runs de Actions), así que la CI no se ha ejecutado nunca.
+
 ## 2026-12-03 — H0: identificadores de código en inglés (AGENTS.md)
 
 **Hecho.** Solo renombrar: ni la lógica ni el comportamiento cambian.

@@ -36,12 +36,12 @@ test('CA3: Highlight on page 1, incremental save to a copy and reopening', async
     expect(annotated.length).toBeGreaterThan(originalBytes.length);
     expect(annotated.subarray(0, originalBytes.length).equals(originalBytes)).toBe(true);
 
-    const copy = join(tempDir, 'varias-paginas-anotado.pdf');
+    const copy = join(tempDir, 'varias-paginas-annotated.pdf');
     writeFileSync(copy, annotated);
 
     // Reabrir la copia en la app: la anotación existe.
     await openPdf(page, copy);
-    await expect(page.getByRole('banner')).toContainText('varias-paginas-anotado.pdf');
+    await expect(page.getByRole('banner')).toContainText('varias-paginas-annotated.pdf');
     await waitPainted(page, 1);
     const annotations = await page.evaluate(async () => {
       const { engine, docId } = (window as unknown as Harness).__harness;
