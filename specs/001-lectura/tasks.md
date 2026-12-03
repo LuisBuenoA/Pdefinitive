@@ -1,0 +1,425 @@
+# 001 — Tareas
+
+**Cómo se trabaja:**
+- Tests primero: cada tarea empieza por el test que la demuestra, y ese test falla antes de implementarla.
+- Cada tarea cierra con `pnpm test:rapido` al 100 %.
+- Los pasos largos (Playwright, `tauri build`, comprobaciones y medidas de escritorio) se lanzan sueltos y con plazo (`tools/with-timeout.mjs`).
+- Tres tramos. Cada uno cierra con su recorrido de extremo a extremo y su REPORTE, y Claude Code para ahí. `pnpm test` completo lo lanza el mantenedor (AGENTS.md).
+
+**Abreviaturas:**
+- **E2E-web:** Playwright sobre el build web, en Chromium, Firefox y WebKit.
+- **E2E-escritorio:** comprobaciones por CDP sobre la app de Windows (`tools/desktop-checks.mjs`, T-02).
+
+## Decisiones
+
+### Atajos
+Esta tabla es la fuente única de atajos: la interfaz, el menú y los tests la leen de `src/ui/shortcuts.ts`.
+
+| Acción | Escritorio (Windows, Linux) | Web | Dónde actúa |
+|---|---|---|---|
+| Abrir | Ctrl+O | Ctrl+O | Toda la app |
+| Cerrar pestaña | Ctrl+W | Alt+W | Toda la app |
+| Pestaña siguiente / anterior | Ctrl+Tab / Ctrl+Shift+Tab | Alt+AvPág / Alt+RePág | Toda la app |
+| Buscar | Ctrl+F | Ctrl+F | Toda la app |
+| Coincidencia siguiente / anterior | Enter o F3 / Shift+Enter o Shift+F3 | igual | Enter, en el campo; F3, en toda la app |
+| Cerrar la búsqueda | Esc | Esc | Campo de búsqueda |
+| Zum más / menos | Ctrl++ (también Ctrl+= y el + del teclado numérico) / Ctrl+− | igual | Toda la app |
+| Zum con la rueda | Ctrl+rueda | igual | Área de lectura |
+| Ir a página | Ctrl+G | Ctrl+G | Toda la app |
+| Panel lateral | F4 | F4 | Toda la app |
+| **Girar a la derecha / a la izquierda** | **R / Shift+R** | igual | Área de lectura con el foco |
+| **Tema: alternar claro y oscuro** | **T** | igual | Área de lectura con el foco |
+| **Invertir páginas** | **I** | igual | Área de lectura con el foco |
+| Copiar | Ctrl+C | Ctrl+C | Con texto seleccionado |
+
+**Girar, tema e invertir** son atajos de una sola tecla, sin modificador. Así no chocan con ningún atajo de navegador ni de sistema, y es el mismo criterio de PDF.js para girar (R / Shift+R).
+- Solo actúan con el foco en el área de lectura, nunca en un campo de texto ni en un diálogo. Es lo que pide WCAG 2.1.4 para los atajos de un carácter.
+- Al abrir un documento, el foco va al área de lectura.
+- El tema, desde Sistema, pasa al contrario del que se ve.
+- H2 no puede reutilizar R, T ni I.
+
+**Otras reglas:**
+- En macOS, ⌘ ocupa el lugar de Ctrl. Sin un Mac no se ejerce.
+- Ctrl+F, F3 y Ctrl+G son los atajos de búsqueda del navegador. La app los toma a propósito: su búsqueda sustituye a la del navegador, que no ve el texto pintado en canvas.
+
+**Test de choques (`src/ui/shortcuts.test.ts`).** Falla si dos acciones comparten atajo o si un atajo está en la lista de reservados:
+- recargar y navegar: Ctrl+R, Ctrl+Shift+R, F5, Ctrl+F5, Alt+← y Alt+→;
+- ventanas y pestañas del navegador: Ctrl+T, Ctrl+Shift+T, Ctrl+N, Ctrl+Shift+N, Ctrl+Shift+P, Ctrl+Shift+W, Ctrl+AvPág, Ctrl+RePág y Ctrl+1 a Ctrl+9; en la web, además, Ctrl+W, Ctrl+Tab y Ctrl+Shift+Tab;
+- otras funciones del navegador: Ctrl+D, Ctrl+Shift+D, Ctrl+L, Alt+D, Ctrl+K, Ctrl+E, Ctrl+H, Ctrl+J, Ctrl+U, Ctrl+Shift+B, Ctrl+Shift+Supr;
+- reservados para funcionalidades futuras: Ctrl+P (imprimir, también reservado para F-15), Ctrl+S (F-11), Ctrl+Z, Ctrl+Y y Ctrl+Shift+Z (deshacer en H2);
+- herramientas de desarrollo: Ctrl+Shift+I, J, C, K, M y E;
+- sistema operativo: Ctrl+Shift+Q y Ctrl+Shift+U (entrada Unicode de GTK), Alt+F4, F1, F6, F7, F10, F11 y F12;
+- cualquier Ctrl+Alt+tecla, por dos motivos:
+  - es AltGr en el teclado español;
+  - Ctrl+Alt+flechas gira la pantalla con algunos controladores de Intel y cambia de escritorio en GNOME.
+
+### Pintado a zum alto
+Se pinta una base de cada página con un tope de resolución y, a zum alto, teselas nítidas solo de la zona visible.
+- **Base:** cada página montada se pinta entera a la escala de pantalla (zum × `devicePixelRatio`), con un tope de 4 MP por página y de 4.096 px de lado. Por debajo del tope (el caso normal, hasta un 150 % más o menos) la base ya es la imagen nítida, como en H0.
+- **Teselas de detalle:** si la página, a escala de pantalla, pasa del tope:
+  - la base se pinta en el tope y se ve ampliada;
+  - encima van teselas nítidas de 1.024 × 1.024 px de dispositivo, que cubren solo la parte visible de la página, más media pantalla de margen;
+  - se piden al parar el desplazamiento o el zum (unos 150 ms), las obsoletas se cancelan y todas se descartan al cambiar de escala.
+- **Presupuesto:** base de 4 MP como mucho, por cada página montada (≤ 10, y a zum alto solo 1 o 2), más teselas que cubren como mucho dos veces la pantalla. No depende del zum ni del documento (RNF-03).
+- **Límites de WebKit:** ningún canvas pasa de 4.096 px de lado ni de 16.777.216 px de área. Es el límite de Safari en iOS, el más estricto de WebKit, y vale también para la fase móvil.
+- **Contrato del motor:** `render` admite una región (un rectángulo en píxeles de dispositivo) y un giro (0, 90, 180 o 270). Es una ampliación compatible: ADR-002 no cambia. En PDFium, `FPDF_RenderPageBitmapWithMatrix` con recorte.
+
+### Búsqueda sin acentos (en el Worker)
+1. **Texto de cada página:** se extrae con `FPDFText_LoadPage`, `FPDFText_CountChars` y `FPDFText_GetUnicode`.
+   - Se extrae la primera vez que se busca en esa página.
+   - Se guarda en caché por documento: solo el texto normalizado, unos 3 MB para 1.000 páginas. La caché se libera al cerrar el documento.
+2. **Normalización, carácter a carácter:** `normalize('NFKD')`, quitar las marcas combinantes (`\p{M}`) y `toLowerCase()`.
+   - Un carácter puede dar varios (por ejemplo, la ligadura «ﬁ» da «fi») o ninguno.
+   - Una tabla lleva cada posición del texto normalizado a su carácter de PDFium. Se reconstruye solo en las páginas con coincidencias.
+3. **Espacios y guiones:**
+   - todo tramo de espacios, saltos de línea o espacios generados (`FPDFText_IsGenerated`) cuenta como un solo espacio;
+   - un guion de fin de línea (`FPDFText_IsHyphen`) seguido de salto desaparece, así que «bús-⏎queda» encuentra «búsqueda».
+4. **Búsqueda:** la consulta se normaliza igual. Se busca con `indexOf`, sin solapes.
+5. **Resultado:** cada coincidencia da un rango de caracteres de PDFium. Sus rectángulos salen de `FPDFText_CountRects` y `FPDFText_GetRect`, en puntos de la página.
+6. **Protocolo:** `search({ id, query, from, to })` devuelve las coincidencias de las páginas `[from, to)`.
+   - La interfaz pide tramos de 25 páginas, empezando por la página actual y dando la vuelta.
+   - Cambiar el texto deja de pedir tramos y cancela el que está en curso, con la cancelación que ya existe.
+   - El protocolo sigue siendo de una petición y una respuesta: no hace falta un canal de flujo.
+
+### Invertir páginas
+La inversión se hace en el Worker, al pintar (opción `invert` de `render`), y no con un filtro CSS:
+- H0 ya vio en WebKit que los efectos sobre canvas grandes cuestan al desplazarse;
+- así, los resaltados y la selección, que son capas del DOM, conservan sus colores.
+
+Al cambiar la opción se vuelven a pintar las páginas montadas, que nunca son más de 10.
+
+### Fixtures nuevos
+Los genera `tools/generate-fixtures.mjs` con pdf-lib, de forma determinista y con un `/ID` fijo en `trailerInfo`.
+- **`fixtures/contrasena.pdf`:** dos páginas, cifradas con el gestor estándar V4/R4 AESV2 de 128 bits.
+  - Contraseña de usuario `pdefinitive`; la de propietario es otra.
+  - pdf-lib no cifra: el script cifra en sitio cadenas y flujos con `node:crypto` (ISO 32000-1 §7.6), con IV derivado del número de objeto para que el resultado sea determinista.
+- **`fixtures/indice.pdf`:** 12 páginas.
+  - Índice de tres niveles («Capítulo 1» › «1.1» › «1.1.1»…).
+  - Un marcador con destino `/XYZ` a una altura concreta de la página 7.
+  - Un marcador sin destino.
+- **`fixtures/enlaces.pdf`:** 4 páginas. En la 1 hay estos enlaces:
+  - GoTo a la página 3;
+  - destino con nombre a la página 4;
+  - URI `https://example.org/ruta?x=1`;
+  - `mailto:alguien@example.org`;
+  - `file:///C:/Windows/win.ini`;
+  - un esquema propio, `pdefinitive-prueba:abc`;
+  - una acción Launch y una JavaScript.
+- **`fixtures/texto.pdf`:** 3 páginas en Helvetica con WinAnsi:
+  - una línea conocida para seleccionar;
+  - «Búsqueda», «búsqueda» y «BUSQUEDA», cada una un número de veces conocido;
+  - una palabra partida con guion a final de línea;
+  - una frase que pasa del final de la página 1 al principio de la 2.
+- **`fixtures/sin-texto.pdf`:** una página con solo formas vectoriales.
+- **`fixtures/varias-paginas.pdf`:** se queda sin `/ID`, para el camino de reserva de la identidad (ruta, tamaño y fecha).
+
+### Dependencias previstas (no se instalan hasta su tarea)
+
+| Dependencia | Para qué | Versión | Licencia (ADR-005) | Tarea |
+|---|---|---|---|---|
+| `tauri-plugin-single-instance` (crate) | Instancia única en Windows y Linux | 2.x (hoy 2.5.5; la 3.0 está en alfa) | Apache-2.0 OR MIT: admitida | T-06 |
+| `tauri-plugin-opener` (crate) | Abrir `http`, `https` y `mailto` en el navegador del sistema | 2.x (hoy 2.7.3) | Apache-2.0 OR MIT: admitida | T-25 |
+| `sha2` (crate) | Hash del temporal (D-04) | 0.11 | MIT OR Apache-2.0: admitida | T-34 |
+
+- **`tauri-plugin-opener`:** se usa solo desde una orden de Rust (`open_external`), que vuelve a comprobar el esquema. No se añade el paquete npm `@tauri-apps/plugin-opener` ni un permiso de la interfaz.
+- **`sha2`:** ya está en el árbol de Tauri (`Cargo.lock`, 0.11.3), así que no añade ningún crate.
+- **Sin dependencias npm nuevas:** IndexedDB y `crypto.subtle` son del navegador; las órdenes de Rust de ajustes y recientes usan `serde`, que ya está.
+- **Herramientas que no son dependencias del proyecto, ni se distribuyen:**
+  - el Firefox de Playwright (MPL-2.0), con `playwright install firefox`, en local y en la CI;
+  - para T-36, en WSL: `tauri-driver` 2.x (Apache-2.0 OR MIT, con `cargo install`) y `WebKitWebDriver` (paquete `webkit2gtk-driver` de Ubuntu).
+
+### Gancho de pruebas (`?harness`)
+Se amplía con:
+- `killWorker(docId)` (T-35);
+- la lectura de la posición guardada y de los ajustes (T-13, T-33);
+- el documento de la pestaña activa.
+
+D-03 sigue en pie: el gancho no puede llegar al binario que se publique (antes de H5).
+
+## Tramo 1 — Abrir, pestañas y recientes (F-01, F-06, F-07, D-01, P7)
+
+**T-01 · Firefox en Playwright (P6).** Criterios: «Cómo se comprueban», CA20.
+- Qué: proyecto `firefox` en `playwright.config.ts`, e instalación de Firefox en la CI (`playwright install --with-deps chromium firefox webkit`) y en local. Se mide cuánto alarga la suite.
+- Test primero: los e2e de H0 en el proyecto `firefox`.
+
+**T-02 · Comprobaciones de escritorio por CDP.** Criterios: base de CA2, CA12, CA17, CA18, CA21 y CA22.
+- Qué:
+  - el arranque de la app y el cliente CDP de `tools/measure-desktop.mjs` pasan a `tools/cdp.mjs`;
+  - `tools/desktop-checks.mjs` ejecuta comprobaciones con nombre, una por criterio;
+  - entra en el paso «escritorio» de la suite, detrás de la medida (solo Windows; en la CI se salta).
+- Test primero: la medida de la suite sigue pasando tras sacar el código, y una comprobación de humo (abrir por argumento) pasa.
+
+**T-03 · Fixtures del tramo 1.** Criterios: CA3, CA12.
+- Qué: `contrasena.pdf` y el `/ID` fijo en los fixtures nuevos.
+- Test primero (vitest):
+  - el generador es determinista;
+  - PDFium abre `contrasena.pdf` solo con la contraseña, y sin ella da `password`;
+  - `varias-paginas.pdf` no tiene `/ID`.
+
+**T-04 · Motor: contraseña e identidad.** Criterios: CA3, CA12.
+- Qué:
+  - la contraseña de `open` llega desde la interfaz (el protocolo ya la tiene);
+  - `fileId(id)` devuelve el primer elemento del `/ID` (`FPDF_GetFileIdentifier`, `FILEIDTYPE_PERMANENT`) o `null`.
+- Test primero (`core.test.ts`):
+  - el `/ID` de `contrasena.pdf` es el fijado;
+  - `varias-paginas.pdf` da `null`;
+  - una contraseña incorrecta da `password`.
+
+**T-05 · Rust: rutas permitidas y datos de la app (D-01, P7, ADR-004).** Criterios: CA17, CA22, CA12.
+- Qué, rutas permitidas:
+  - un estado con las rutas que el usuario eligió en la sesión, canonicalizadas;
+  - los diálogos de abrir y guardar pasan a órdenes de Rust (`open_dialog` y `save_dialog`, con la API de Rust de `tauri-plugin-dialog`) que registran la ruta elegida;
+  - Rust también registra el argumento de arranque y lo que se suelta (`WindowEvent::DragDrop`), y avisa a la interfaz con su propio evento `open-request`;
+  - `read_file` y `write_atomic` rechazan cualquier otra ruta con el código `not_allowed`;
+  - se quitan los permisos `dialog:allow-open` y `dialog:allow-save` de la interfaz.
+- Qué, datos de la app:
+  - Rust guarda los recientes del escritorio (rutas y posiciones) y los ajustes, en JSON v1, en el directorio de datos de la app y con escritura atómica;
+  - solo Rust añade una ruta a recientes, al registrarla como elegida;
+  - la interfaz actualiza la posición y la identidad, y puede quitar entradas, pero no añadir rutas;
+  - así, una interfaz comprometida no puede colar una ruta en recientes para leerla después.
+- Test primero (`cargo test`):
+  - una ruta elegida o de recientes se lee y se escribe;
+  - una que no lo es da `not_allowed`, sin tocar el disco;
+  - ni `..`, ni las mayúsculas en Windows, ni los enlaces simbólicos se saltan la lista;
+  - un JSON ilegible da los valores por defecto.
+
+  Además, E2E-escritorio: `read_file` y `write_atomic` con una ruta no elegida fallan.
+
+**T-06 · Instancia única (Windows, Linux).** Criterios: CA2.
+- Qué: con `tauri-plugin-single-instance`, el segundo lanzamiento pasa su argumento a la primera instancia, que lo registra (T-05), emite `open-request` y trae la ventana al frente.
+- Test primero (E2E-escritorio): dos lanzamientos dan dos pestañas y un solo proceso de la app.
+
+**T-07 · `Platform` para H1.** Criterios: CA1, CA12, CA21.
+- Qué:
+  - `open()` y `startupFile()` devuelven además una clave de identidad: la ruta en el escritorio; nombre, tamaño y fecha en la web;
+  - `onOpenRequest(cb)` recibe lo soltado y la instancia única;
+  - `reopen(ref)` vuelve a leer un fichero (P5 y recientes);
+  - `recentFiles()`, `updateRecent()` y `forgetRecent()`, más `readSettings()` y `saveSettings()`;
+  - en la web, IndexedDB para ajustes y recientes, y el `File` como `ref`.
+- Test primero (vitest), sobre el modelo de datos v1:
+  - validación de los datos;
+  - un fichero ilegible o de otra versión da los valores por defecto;
+  - los recientes son los 10 últimos;
+  - la identidad va por `/ID` y, sin él, por el camino de reserva.
+
+**T-08 · Tokens de tema.** Criterios: «Aspecto», base de CA13.
+- Qué: la paleta de la maqueta pasa a `src/ui/theme/tokens.ts`, con sus pares declarados y las variables CSS de los dos temas. Se adapta de Códex `lib/tema/{tokens,contraste}.ts` y su test (MIT, mismo autor).
+- Test primero (vitest):
+  - todo par de texto da ≥ 4,5:1 en los dos temas;
+  - ningún token queda sin par;
+  - la coincidencia actual de búsqueda es más oscura (de menor luminancia) que las demás.
+
+**T-09 · Tabla de atajos.** Criterios: CA14 (base).
+- Qué: `src/ui/shortcuts.ts`, la fuente única de atajos (ver «Atajos»), con un atajo por plataforma y el ámbito en que actúa.
+- Test primero: el test de choques.
+
+**T-10 · Barra y pestañas.** Criterios: CA10 (página), CA1 (fichero ya abierto).
+- Qué:
+  - un modelo puro de pestañas: abrir, activar, cerrar activando la de al lado, y no duplicar un fichero ya abierto;
+  - la barra de la maqueta: 40 px, lengüetas con ×, clic central y menú con los grupos que ya existen en este tramo;
+  - el botón «Abrir» sale de la barra;
+  - solo la pestaña activa monta páginas, y cerrar una cierra su documento en el motor.
+- Test primero:
+  - vitest del modelo;
+  - E2E-web: con tres PDF se cambia y se cierra; solo la activa tiene páginas en el DOM; el motor ya no tiene el documento cerrado.
+
+**T-11 · Pantalla vacía y soltar.** Criterios: CA1.
+- Qué:
+  - la zona de soltar de la maqueta y la indicación mientras se arrastra;
+  - un aviso si lo soltado no es PDF;
+  - en la web, por `DataTransfer`; en el escritorio, por `open-request` (T-05).
+- Test primero (E2E-web): soltar un PDF, con y sin documento abierto, y soltar un `.txt`. En el escritorio, desde el Explorador: a mano, una vez.
+
+**T-12 · Diálogo de contraseña.** Criterios: CA3.
+- Qué:
+  - modal con el foco atrapado, y Esc cancela;
+  - con una contraseña incorrecta, lo dice y deja reintentar;
+  - la contraseña no se guarda ni se registra en ningún sitio.
+- Test primero (E2E-web): con `contrasena.pdf`.
+
+**T-13 · Recientes y posición.** Criterios: CA12.
+- Qué, guardar la posición:
+  - al dejar de desplazarse, con 500 ms de retardo;
+  - al cambiar de pestaña y al cerrarla;
+  - con `visibilitychange` a oculto y con `pagehide`;
+  - al cerrar la ventana en Tauri.
+- Qué, restaurarla: página y posición. El zum se guarda ya, y se aplica cuando exista (tramo 2).
+- Qué, la lista:
+  - en la pantalla vacía, con nombre, carpeta y «pág. n de N»;
+  - en el menú, en «Recientes ›»;
+  - en el escritorio, un reciente se abre sin diálogo, y si falta el fichero sale un aviso; en la web, por el diálogo.
+- Test primero:
+  - vitest de cuándo se guarda, con temporizadores falsos;
+  - E2E-web y E2E-escritorio de CA12, salvo el zum, que se completa en T-27.
+
+**T-14 · Un fallo, una pestaña (RNF-05).** Criterios: CA11.
+- Qué: un fallo al abrir o al pintar se queda en su pestaña, con su aviso.
+- Test primero (E2E-web): CA11.
+
+**T-15 · Cierre del tramo 1.** Criterios: CA1, CA2, CA3, CA11, CA17 y CA22, más CA10, CA12, CA14 y CA15 en lo que toca a este tramo.
+- Qué:
+  - recorrido E2E-web: pantalla vacía → diálogo → soltar → contraseña → pestañas → recargar → recientes con su posición;
+  - recorrido E2E-escritorio: argumento, instancia única, recientes sin diálogo, y D-01 y P7 rechazando una ruta no elegida;
+  - el test de red cubre el recorrido web;
+  - REPORTE, y parada.
+- Test primero: los dos recorridos.
+
+## Tramo 2 — Ver y navegar (F-02, F-03)
+
+**T-16 · Fixtures del tramo 2.** Criterios: CA6, CA7.
+- Qué: `indice.pdf` y `enlaces.pdf`.
+- Test primero (vitest): el generador es determinista, y PDFium lee el índice y los enlaces esperados.
+
+**T-17 · Motor: pintar con giro y por regiones.** Criterios: CA4, CA5.
+- Qué: `render` con `rotation` y `clip` (ver «Pintado a zum alto»).
+- Test primero (`core.test.ts`):
+  - una tesela coincide píxel a píxel con su recorte de la página entera;
+  - con giro de 90°, el ancho y el alto se intercambian.
+
+**T-18 · Motor: índice y enlaces.** Criterios: CA6, CA7.
+- Qué:
+  - `outline(id)` devuelve el árbol de marcadores, con página y posición;
+  - `links(id, page)` devuelve el rectángulo de cada enlace y su destino interno, su URI o, en las demás acciones, solo su tipo.
+- Test primero (`core.test.ts`): con los fixtures de T-16.
+
+**T-19 · Modelo de zum.** Criterios: CA4.
+- Qué, en una función pura:
+  - los modos (ancho, página, porcentaje);
+  - los límites de 25 % y 400 %, y la lista de porcentajes;
+  - 100 % = 4/3 px por punto;
+  - el anclaje, en el puntero o en el centro;
+  - al abrir, ajustar al ancho sin pasar del 150 %.
+- Test primero: vitest.
+
+**T-20 · Pintado a zum alto.** Criterios: CA5.
+- Qué: base con tope y teselas, con su presupuesto, su cancelación y los límites de canvas (ver la decisión).
+- Test primero:
+  - vitest del presupuesto y de la rejilla de teselas;
+  - E2E-web: a 400 %, ningún canvas pasa de 4.096 px de lado ni de 16,7 MP, y nunca hay más de 10 páginas en el DOM.
+
+**T-21 · Zum en la interfaz.** Criterios: CA4.
+- Qué:
+  - el botón único con el valor, la lista y el valor escrito;
+  - Ctrl++ y Ctrl+−;
+  - Ctrl+rueda, con `preventDefault` para que el navegador no haga su propio zum;
+  - pellizco: en el trackpad llega como Ctrl+rueda en Chromium y Firefox, y como eventos `gesture*` en WebKit; en pantalla táctil, con dos punteros.
+- Test primero (E2E-web): el tamaño pintado (± 1 px) y el centro conservado. El pellizco, a mano, una vez.
+
+**T-22 · Girar la vista.** Criterios: CA4, CA10 (giro).
+- Qué: girar con R y Shift+R o desde el menú; cada pestaña conserva su giro.
+- Test primero (E2E-web): CA4 (giro) y el giro de CA10.
+
+**T-23 · Ir a página y «Página n de N».** Criterios: CA4.
+- Qué: el diálogo de Ctrl+G y la pastilla, que aparece al desplazarse y se recoge al parar.
+- Test primero (E2E-web): CA4.
+
+**T-24 · Panel lateral.** Criterios: CA6, CA5 (miniaturas).
+- Qué:
+  - se abre con F4 o desde el menú, y mide 232 px;
+  - el conmutador Miniaturas | Índice;
+  - miniaturas virtualizadas (≤ 30 en el DOM), con la actual marcada;
+  - el índice, en árbol.
+- Test primero (E2E-web): CA6.
+
+**T-25 · Enlaces.** Criterios: CA7.
+- Qué:
+  - una capa de enlaces sobre cada página montada, que sigue el zum y el giro;
+  - un enlace interno va a su destino;
+  - un enlace `http`, `https` o `mailto` pide confirmación. En la web, al aceptar, se abre con `window.open(url, '_blank', 'noopener,noreferrer')`. En el escritorio, con la orden de Rust `open_external`, que usa `tauri-plugin-opener` y vuelve a comprobar el esquema;
+  - cualquier otro enlace no hace nada;
+  - la política de esquemas es una función pura que comparten la web y el escritorio.
+- Test primero:
+  - vitest de la política: `http`, `https` y `mailto` sí; `file:`, `ms-msdt:`, `ms-settings:`, `javascript:`, `data:`, un esquema propio, y variantes con mayúsculas o espacios, no;
+  - `cargo test` de `open_external`;
+  - E2E-web con `enlaces.pdf`: aceptar abre una ventana nueva con la URL y la app no hace ninguna petición; `file:` y el esquema propio no piden confirmación ni abren ninguna ventana;
+  - en el escritorio, a mano, una vez.
+
+**T-26 · Memoria a zum máximo.** Criterios: CA5.
+- Qué: un modo nuevo de `measure-desktop.mjs`, con zum máximo y el panel de miniaturas abierto y recorrido. Se ejecuta una vez, fuera de la suite.
+- Test primero: la medida misma (pico < 700 MB, reposo a 60 s < 400 MB).
+
+**T-27 · Cierre del tramo 2.** Criterios: CA4, CA5, CA6, CA7, y ya completos CA10 (página, zum y giro) y CA12 (con el zum).
+- Qué: recorrido E2E-web con zum, giro, ir a página, panel, índice, miniatura y enlaces; REPORTE, y parada.
+- Test primero: el recorrido.
+
+## Tramo 3 — Buscar, seleccionar, modo noche y robustez (F-04, F-05, F-08, D-04, D-05, P5)
+
+**T-28 · Fixtures del tramo 3.** Criterios: CA8, CA9.
+- Qué: `texto.pdf` y `sin-texto.pdf`.
+- Test primero (vitest): el generador es determinista, y PDFium extrae el texto conocido.
+
+**T-29 · Motor: búsqueda.** Criterios: CA8.
+- Qué: el texto normalizado y la búsqueda por tramos (ver la decisión).
+- Test primero (`core.test.ts`):
+  - «busqueda» encuentra el número esperado de apariciones;
+  - funciona con el guion de fin de línea y con los saltos de línea;
+  - los rectángulos caen dentro de la página;
+  - `sin-texto.pdf` da 0;
+  - una búsqueda se puede cancelar.
+
+**T-30 · Búsqueda en la interfaz.** Criterios: CA8.
+- Qué:
+  - el campo de la maqueta, con contador, anterior, siguiente y cerrar dentro;
+  - resaltados naranja (la actual) y amarillo (las demás);
+  - pide tramos desde la página actual, con vuelta, y cancela al cambiar el texto;
+  - cada pestaña conserva su búsqueda.
+- Test primero (E2E-web): CA8, incluidos los huecos entre fotogramas (≤ 200 ms) y el primer resultado en menos de 2 s con el PDF de 1.000 páginas.
+
+**T-31 · Motor: texto con posiciones.** Criterios: CA9.
+- Qué: `textRuns(id, page)` devuelve trozos de texto con su rectángulo, en orden de lectura (`FPDFText_CountRects` y `FPDFText_GetBoundedText`).
+- Test primero (`core.test.ts`): la línea conocida de `texto.pdf` sale entera y en su sitio.
+
+**T-32 · Capa de texto y selección.** Criterios: CA9.
+- Qué:
+  - una capa transparente por página montada, que sigue el zum y el giro;
+  - la selección es la nativa del navegador, con el color de la maqueta;
+  - Ctrl+C es el copiar nativo;
+  - la pastilla «Copiar» (`navigator.clipboard.writeText`) aparece sobre la selección.
+- Test primero (E2E-web): CA9. El portapapeles se lee con permiso en Chromium; en Firefox y WebKit, desde el texto del evento `copy`.
+
+**T-33 · Modo noche.** Criterios: CA13.
+- Qué:
+  - la opción `invert` de `render` (ver la decisión);
+  - el control segmentado Sistema | Claro | Oscuro y el interruptor de invertir, en el menú;
+  - los atajos T e I;
+  - las dos opciones se guardan en los ajustes.
+- Test primero (E2E-web): los colores de la barra, un píxel de la página, `prefers-color-scheme` emulado, y que todo sigue igual tras recargar.
+
+**T-34 · Guardado comprobado (D-04).** Criterios: CA18.
+- Qué, en la interfaz: `Platform.saveAs` comprueba con el motor que los bytes abren (operación `verify`, que abre y cierra sin dejar ningún documento) y manda su SHA-256 (`crypto.subtle`) en una cabecera.
+- Qué, en Rust:
+  - escribe el temporal, lo vuelca a disco (fsync), lo vuelve a leer y compara su hash con `sha2` antes de renombrar;
+  - si algo falla, borra el temporal.
+- Códigos de error nuevos: `not_a_pdf` (interfaz) e `integrity` (Rust).
+- Test primero:
+  - `cargo test`: con un hash distinto, el destino queda intacto y no queda temporal;
+  - vitest: `saveAs` no llama a Rust con bytes ilegibles;
+  - E2E-escritorio: CA18.
+
+**T-35 · Caída del Worker (P5).** Criterios: CA21.
+- Qué:
+  - el motor sabe qué documentos tienen peticiones en curso;
+  - al morir el Worker, la app reabre los demás en su página, su zum y su giro: en el escritorio, `reopen(ref)` los lee otra vez del disco; en la web, desde el `File`;
+  - la pestaña que estaba en curso muestra el aviso;
+  - gancho `killWorker(docId)`: lanza una petición lenta sobre ese documento y termina el Worker por el mismo camino que una caída real.
+- Test primero: E2E-web y E2E-escritorio de CA21.
+
+**T-36 · Linux real (D-05).** Criterios: CA19, y la instancia única de Linux de CA2.
+- Qué:
+  - build de Linux en Ubuntu, dentro de WSL2;
+  - comprobación por WebDriver (`tauri-driver` y `WebKitWebDriver`) con un cliente W3C mínimo sobre `fetch` (`tools/linux-check.mjs`, sin dependencias npm);
+  - pasos: abrir el PDF de 1.000 páginas por argumento, recorrerlo, crear un Highlight con el gancho, guardar sobre la copia abierta por argumento (una ruta que D-01 permite), reabrirla y comprobar la anotación;
+  - un segundo lanzamiento con otro PDF abre una segunda pestaña;
+  - el tiempo de primera página va al reporte;
+  - se ejecuta una vez, fuera de la suite.
+- Paso humano previo: instalar en WSL los paquetes de compilación de Tauri y `webkit2gtk-driver`, porque necesita sudo.
+- Test primero: la comprobación misma.
+
+**T-37 · Cierre del tramo 3 y de H1.** Criterios: CA16, CA15, CA14 (todos los atajos) y CA20.
+- Qué:
+  - el recorrido completo de CA16, en Chromium, Firefox y WebKit;
+  - el test de red, sobre ese recorrido;
+  - la suite completa, que lanza el mantenedor y tiene que quedar por debajo de 10 min;
+  - nota en `changelog.md`;
+  - REPORTE, y parada.
+- Test primero: el recorrido de CA16.
