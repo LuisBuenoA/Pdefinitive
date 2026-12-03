@@ -4,7 +4,9 @@ version = "0.0.0"
 description = "Lector de PDF libre para Windows, Mac, Linux y web"
 license = "MIT"
 edition = "2021"
-rust-version = "1.85"
+# Mínimo real del árbol: tauri-plugin-dialog 2.9 y tauri-plugin-fs 2.8 piden 1.94 (Tauri 2.13, 1.92).
+# rust-toolchain.toml fija la versión exacta con que se compila.
+rust-version = "1.94"
 
 [lib]
 name = "pdefinitive_lib"
@@ -17,7 +19,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 # Instancia única en Windows y Linux (spec 001, F-01). Apache-2.0 OR MIT.
-tauri-plugin-single-instance = "2.5"
+tauri-plugin-single-instance = "2"
 # Ya están en el árbol de Tauri: no añaden ningún crate nuevo.
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }

@@ -1,5 +1,33 @@
 # Changelog
 
+## 2026-12-04 — H1, tramo 1: correcciones (nitidez, RNF-03, F-07)
+
+**Hecho.**
+- Nitidez (CA4):
+  - la maquetación va en píxeles de dispositivo enteros: cada página cae en píxel entero y su caja mide exactamente el mapa de bits, que el navegador pinta 1:1. Antes, `left: 50%` con `translateX(-50%)` la dejaba en medio píxel, y con escala fraccionaria la caja CSS no era un número entero de píxeles;
+  - se vuelve a pintar al cambiar `devicePixelRatio` (otra pantalla, otra escala de Windows). Antes, al llevar la ventana a la pantalla de 125 %, la página de 100 % se veía ampliada;
+  - spec, CA4: lienzo = CSS × `devicePixelRatio` (± 1) y contenido idéntico al render del motor con 1, 1,5 y 2.
+- RNF-03: el lienzo se rellena con `putImageData` en lugar de `bitmaprenderer`: la caché de imágenes de la GPU retenía unos 250 MB. Además, un lienzo de trabajo por página y sin copia intermedia en el Worker.
+- F-07: mismo `/ID` en otra ruta. Si la antigua ya no existe, es un fichero movido (sustituye la entrada y hereda la posición); si existe, es una copia (quedan las dos). Orden `recent_exists` en Rust, solo para recientes.
+- `rust-version = "1.94"` (lo que piden tauri-plugin-dialog 2.9 y tauri-plugin-fs 2.8); `tauri-plugin-single-instance = "2"`.
+- D-03 ampliada: `PDEFINITIVE_DATA_DIR` tampoco debe existir en el binario publicado.
+- Herramientas:
+  - `measure-desktop.mjs` mide donde Windows abre la ventana (`--sharpest` la lleva a la pantalla de mayor escala) y anota la duración de los cuadros del recorrido;
+  - `desktop-checks.mjs` suma `nitidez-otra-pantalla` (CA4), `mismo-id-copia` y `mismo-id-movido` (F-07).
+
+**Probado.**
+- Nitidez, en la app de release a 1,25: diferencia media con el render del motor 0 (antes 1,97 abierta allí y peor arrastrada a esa pantalla). En Playwright, CA4 pasa en Chromium, Firefox y WebKit; con la escala real de Windows (125 % y 150 %), la captura de pantalla es idéntica al render del motor.
+- A/B con `devicePixelRatio` 1,25, dos pasadas de cada build: pico de 631–641 MB (c5e729c), 662–664 MB (cd121d1) y 413–423 MB (actual, antes de quitar la copia del Worker).
+- `pnpm test:rapido`: 102/102. `cargo test`: 17/17. `cargo fmt --check`: limpio.
+- Comprobaciones de escritorio: 13/13 en cada pasada.
+
+**Queda abierto.**
+- RNF-03, regla «pico de la vuelta ≤ pico de la ida + 10 %» de `measure-desktop.mjs`. Falla aunque el pico ha bajado a 334–392 MB:
+  - el proceso GPU sube unos 40 MB una sola vez, en la primera vuelta, y luego se queda;
+  - con cuatro recorridos seguidos, los picos son de 335 a 403 MB, sin crecer de un recorrido al siguiente;
+  - el 10 % de 335 MB son 33 MB.
+  Decide el mantenedor si la regla cambia; no se ha tocado.
+
 ## 2026-12-03 — H1, tramo 1: abrir, pestañas y recientes (spec 001, T-01 a T-15)
 
 **Hecho.**

@@ -11,6 +11,17 @@ export interface Size {
   height: number;
 }
 
+/**
+ * Tamaño en píxeles del mapa de bits de `render` para una página de `size` puntos a `scale` píxeles
+ * por punto. Es la cuenta del motor: la interfaz la usa para que el lienzo mida exactamente eso.
+ */
+export function bitmapSize(size: Size, scale: number): Size {
+  return {
+    width: Math.max(1, Math.round(size.width * scale)),
+    height: Math.max(1, Math.round(size.height * scale)),
+  };
+}
+
 /** Rectángulo en el espacio de usuario PDF de la página: puntos, origen abajo a la izquierda. */
 export interface Rect {
   left: number;

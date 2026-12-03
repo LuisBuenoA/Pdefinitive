@@ -4,6 +4,7 @@
  */
 import type { WrappedPdfiumModule } from '@embedpdf/pdfium';
 import {
+  bitmapSize,
   EngineError,
   type Annotation,
   type Color,
@@ -14,6 +15,8 @@ import {
 } from './protocol';
 
 // Constantes de la API pública de PDFium (fpdfview.h, fpdf_annot.h, fpdf_save.h).
+// Al pintar: anotaciones sí, y ninguno de FPDF_RENDER_NO_SMOOTHTEXT, _NO_SMOOTHIMAGE ni
+// _NO_SMOOTHPATH (0x1000, 0x2000, 0x4000), que quitan el suavizado.
 const FPDF_ANNOT = 0x01;
 const FPDF_REVERSE_BYTE_ORDER = 0x10; // pinta en RGBA en vez de BGRA
 const FPDF_INCREMENTAL = 1;
@@ -167,12 +170,22 @@ export class Core {
   }
 
   render(id: DocumentId, page: number, scale: number): RgbaBitmap {
+    return this.renderInPlace(id, page, scale, (rgba) => ({ ...rgba, pixels: rgba.pixels.slice() }));
+  }
+
+  /**
+   * Como `render`, pero `use` recibe los píxeles sin copiar, en la memoria del motor: solo valen
+   * durante la llamada. Ahorra una copia de la página entera (4–7 MB) que luego recoge el recolector.
+   */
+  renderInPlace<T>(id: DocumentId, page: number, scale: number, use: (rgba: RgbaBitmap) => T): T {
     if (!(scale > 0) || !Number.isFinite(scale)) {
       throw new EngineError('operation', `Escala no válida: ${scale}.`);
     }
     return this.withPage(id, page, (pagePtr) => {
-      const width = Math.max(1, Math.round(this.m.FPDF_GetPageWidthF(pagePtr) * scale));
-      const height = Math.max(1, Math.round(this.m.FPDF_GetPageHeightF(pagePtr) * scale));
+      const { width, height } = bitmapSize(
+        { width: this.m.FPDF_GetPageWidthF(pagePtr), height: this.m.FPDF_GetPageHeightF(pagePtr) },
+        scale,
+      );
       if (width * height > MAX_PIXELS) {
         throw new EngineError('operation', `Mapa de bits demasiado grande (${width} × ${height}).`);
       }
@@ -192,17 +205,19 @@ export class Core {
         );
         const buffer = this.m.FPDFBitmap_GetBuffer(bmp);
         const stride = this.m.FPDFBitmap_GetStride(bmp);
-        const pixels = new Uint8ClampedArray(width * height * 4);
         const heap = this.heap();
         const row = width * 4;
         if (stride === row) {
-          pixels.set(heap.subarray(buffer, buffer + row * height));
-        } else {
-          for (let y = 0; y < height; y++) {
-            pixels.set(heap.subarray(buffer + y * stride, buffer + y * stride + row), y * row);
-          }
+          // La memoria del WASM no es compartida: la vista es de un ArrayBuffer normal.
+          const view = new Uint8ClampedArray(heap.buffer as ArrayBuffer, buffer, row * height);
+          return use({ width, height, pixels: view });
         }
-        return { width, height, pixels };
+        // Filas con relleno: se compactan en una copia.
+        const pixels = new Uint8ClampedArray(row * height);
+        for (let y = 0; y < height; y++) {
+          pixels.set(heap.subarray(buffer + y * stride, buffer + y * stride + row), y * row);
+        }
+        return use({ width, height, pixels });
       } finally {
         this.m.FPDFBitmap_Destroy(bmp);
       }

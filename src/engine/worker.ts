@@ -51,10 +51,13 @@ async function execute(c: Core, p: OpRequest): Promise<[unknown, Transferable[]]
       return [c.pageSizes((p.args as Operations['pageSizes'][0]).id), []];
     case 'render': {
       const a = p.args as Operations['render'][0];
-      const rgba = c.render(a.id, a.page, a.scale);
       // Bitmap en memoria normal. Probado en H0: uno nacido en la GPU (OffscreenCanvas y
       // transferToImageBitmap) dispara la memoria de WebView2 (pico de 1,5 GB) y no la suelta.
-      const bitmap = await createImageBitmap(new ImageData(rgba.pixels, rgba.width, rgba.height));
+      // createImageBitmap copia los píxeles de un ImageData al llamarla (HTML, «createImageBitmap»),
+      // antes de devolver la promesa: se le pasan directamente los de la memoria del motor.
+      const bitmap = await c.renderInPlace(a.id, a.page, a.scale, (rgba) =>
+        createImageBitmap(new ImageData(rgba.pixels, rgba.width, rgba.height)),
+      );
       return [bitmap, [bitmap]];
     }
     case 'createHighlight': {

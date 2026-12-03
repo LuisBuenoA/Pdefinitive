@@ -46,6 +46,9 @@ export interface Platform {
   recentFiles(): Promise<RecentFile[]>;
   /** Identidad, páginas y posición de un reciente que ya existe. Nunca añade uno. */
   updateRecent(key: string, patch: RecentPatch): Promise<void>;
+  /** ¿Sigue existiendo el fichero de un reciente? Distingue un fichero movido de una copia (F-07).
+   *  En la web, que no puede comprobarlo, siempre `false`: se trata como movido. */
+  recentExists(entry: RecentFile): Promise<boolean>;
   forgetRecent(key: string): Promise<void>;
   readSettings(): Promise<Settings>;
   saveSettings(settings: Settings): Promise<void>;

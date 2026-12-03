@@ -7,6 +7,9 @@
 //   argumento (CA2)        `pdefinitive.exe uno.pdf` abre uno.pdf
 //   instancia-unica (CA2)  otro lanzamiento con dos.pdf: segunda pestaña, un solo proceso
 //   atajos-pestanas (CA14) Ctrl+Tab y Ctrl+Shift+Tab cambian de pestaña
+//   nitidez-otra-pantalla (CA4) llevar la ventana a una pantalla de otra escala vuelve a pintar la
+//                          página a la nueva (lienzo = caja × devicePixelRatio). Con una sola escala
+//                          de pantalla (la CI), se salta
 //   d01-lectura (CA22)     read_file con una ruta no elegida falla; con la del argumento, lee
 //   d01-escritura (CA17)   write_atomic a una ruta no elegida falla sin crear ni tocar nada; a la
 //                          del argumento, escribe
@@ -15,6 +18,10 @@
 //   d01-recientes (CA22)   tras relanzar, read_file con la ruta de un reciente lee
 //   reciente-borrado (CA12) un reciente que ya no está da un aviso y sale de la lista
 //   datos-corruptos (CA12) un recent.json y un settings.json ilegibles no impiden arrancar
+//   mismo-id-copia (F-07)  dos copias del mismo PDF (mismo /ID) en rutas distintas: dos entradas, y
+//                          la copia empieza desde el principio
+//   mismo-id-movido (F-07) mover una de ellas y abrirla: sustituye a la entrada antigua y abre en su
+//                          posición; la copia sigue en la lista
 // Al terminar no debe quedar ningún pdefinitive.exe.
 // Las funciones que se pasan a `page.evaluate` corren en la WebView2, con sus globales:
 /* global window, document, requestAnimationFrame */
@@ -24,14 +31,26 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
   existsSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { ROOT, appProcesses, connect, launch, processTree, shutdown, sleep } from './cdp.mjs';
+import { basename, dirname, join, resolve } from 'node:path';
+import {
+  ROOT,
+  appProcesses,
+  connect,
+  launch,
+  monitors,
+  moveToMonitor,
+  processTree,
+  shutdown,
+  sleep,
+} from './cdp.mjs';
+import { FIXTURE_PASSWORD } from './generate-fixtures.mjs';
 import { killTree } from './with-timeout.mjs';
 
 const args = process.argv.slice(2);
@@ -127,6 +146,31 @@ async function waitExit(app, ms) {
   return Promise.race([new Promise((r) => app.once('exit', () => r(true))), sleep(ms).then(() => false)]);
 }
 
+/** Espera a que `condition()` se cumpla, hasta `ms`. */
+async function until(condition, ms, message) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    let value;
+    try {
+      value = await condition();
+    } catch {
+      value = false; // p. ej., recent.json a medio escribir
+    }
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`plazo agotado: ${message}`);
+    await sleep(100);
+  }
+}
+
+/** Escribe la contraseña de contrasena.pdf en el diálogo y lo acepta. */
+async function unlock(page) {
+  const field = page.locator('dialog input[type="password"]');
+  await field.waitFor({ timeout: 30_000 });
+  await field.fill(FIXTURE_PASSWORD);
+  await field.press('Enter');
+  await field.waitFor({ state: 'detached', timeout: 15_000 });
+}
+
 async function checks() {
   const work = mkdtempSync(join(tmpdir(), 'pdefinitive-checks-'));
   const dataDir = join(work, 'datos');
@@ -184,6 +228,36 @@ async function checks() {
       await page.keyboard.press('Control+Shift+Tab');
       await activeTab(page).filter({ hasText: 'dos.pdf' }).waitFor({ timeout: 5000 });
       return { tabs: await tabNames(page) };
+    });
+
+    await check('nitidez-otra-pantalla', 'CA4', async () => {
+      const here = await page.evaluate(() => window.devicePixelRatio);
+      const target = monitors().find((m) => m.scale !== here);
+      if (!target) return { skipped: `una sola escala de pantalla (${here})` };
+      moveToMonitor(first.pid, target);
+      const shown = () =>
+        page.evaluate(() => {
+          const canvas = document.querySelector('[data-page="1"] canvas');
+          const r = canvas.getBoundingClientRect();
+          const d = window.devicePixelRatio;
+          return {
+            dpr: d,
+            canvas: [canvas.width, canvas.height],
+            box: [r.width * d, r.height * d],
+            left: r.left * d,
+          };
+        });
+      const s = await until(
+        async () => {
+          const g = await shown();
+          const fits = Math.abs(g.canvas[0] - g.box[0]) <= 1 && Math.abs(g.canvas[1] - g.box[1]) <= 1;
+          return g.dpr === target.scale && fits && g;
+        },
+        10_000,
+        `la página no se volvió a pintar a ${target.scale}`,
+      );
+      assert(Math.abs(s.left - Math.round(s.left)) < 0.01, `página en medio píxel: ${s.left}`);
+      return { from: here, ...s };
     });
 
     await check('d01-lectura', 'CA22', async () => {
@@ -291,6 +365,63 @@ async function checks() {
       const recents = await corrupt.page.locator('ul[aria-labelledby="recents-title"]').count();
       assert(recents === 0, 'con datos ilegibles, la lista de recientes debería estar vacía');
       return { started: true };
+    });
+    await disconnect();
+    for (const app of apps) await shutdown(app);
+
+    // --- Mismo /ID en dos rutas (F-07), con su propia carpeta de datos ---
+    const idData = join(work, 'datos-id');
+    mkdirSync(idData);
+    const docIn = (folder) => {
+      mkdirSync(join(work, folder));
+      return join(work, folder, 'doc.pdf');
+    };
+    const [a, b, c] = ['a', 'b', 'c'].map(docIn);
+    copyFileSync(join(ROOT, 'fixtures', 'contrasena.pdf'), a); // el único fixture con /ID
+    const docEntries = () =>
+      JSON.parse(readFileSync(join(idData, 'recent.json'), 'utf8')).entries.filter(
+        (e) => e.name === 'doc.pdf',
+      );
+    const folders = () => docEntries().map((e) => basename(e.folder));
+    const openByInstance = async (path) => {
+      const second = launch({ args: [path], dataDir: idData, cdp: false });
+      assert(await waitExit(second, 15_000), 'el segundo lanzamiento no terminó');
+    };
+    let idTop = 0;
+    await check('mismo-id-copia', 'F-07', async () => {
+      apps.push(launch({ args: [a], dataDir: idData }));
+      ({ browser, page } = await connect());
+      await unlock(page);
+      await page.locator('[data-page="1"][data-state="painted"]').waitFor({ timeout: 30_000 });
+      idTop = await scrollToPage(page, 2, 25);
+      await until(() => docEntries()[0]?.position?.page === 1, 5000, 'posición de a/doc.pdf guardada');
+      copyFileSync(a, b);
+      await openByInstance(b);
+      await unlock(page);
+      await until(async () => (await page.getByRole('tab').count()) === 2, 15_000, 'segunda pestaña');
+      await page.locator('[data-page="1"][data-state="painted"]').waitFor({ timeout: 15_000 });
+      const copyTop = await scrollTop(page);
+      assert(copyTop === 0, `la copia no empieza desde el principio: ${copyTop}`);
+      await until(() => folders().join() === 'b,a', 5000, `recientes: ${folders()}`);
+      return { recents: folders(), copy_scroll_top: copyTop };
+    });
+
+    await check('mismo-id-movido', 'F-07', async () => {
+      renameSync(a, c);
+      await openByInstance(c);
+      await unlock(page);
+      await until(async () => (await page.getByRole('tab').count()) === 3, 15_000, 'tercera pestaña');
+      await page.locator('[data-page="2"][data-state="painted"]').waitFor({ timeout: 15_000 });
+      const movedTop = await until(
+        async () => {
+          const top = await scrollTop(page);
+          return Math.abs(top - idTop) <= 1 && top;
+        },
+        3000,
+        `el movido no abre en la posición de a/doc.pdf (${idTop})`,
+      );
+      await until(() => folders().join() === 'c,b', 5000, `recientes: ${folders()}`);
+      return { recents: folders(), scroll_top: movedTop, expected: idTop };
     });
   } finally {
     await disconnect();

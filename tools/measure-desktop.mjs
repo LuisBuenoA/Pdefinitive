@@ -1,10 +1,13 @@
 // Pruebas sobre la app de escritorio que corre. Solo Windows (WebView2, por CDP).
 //   node tools/measure-desktop.mjs [--mode release|dev] [--phase all|performance|write]
 //                                  [--pdf RUTA] [--dump] [--output .arnes/h0-desktop-<mode>.json]
-// release: src-tauri/target/release/pdefinitive.exe (antes: `pnpm tauri build --no-bundle`).
+//                                  [--exe RUTA] [--sharpest]
+// release: src-tauri/target/release/pdefinitive.exe (antes: `pnpm tauri build --no-bundle`), u otro
+// ejecutable con --exe.
 // dev: `pnpm tauri dev` con el PDF como argumento de la app (solo la fase de rendimiento).
 // Fase de rendimiento, «performance» (CA1, CA2; RNF-03): abre el PDF por argumento («Abrir con»),
-//   mide la primera página y recorre el documento entero de ida (hacia abajo) y otra vez de vuelta
+//   con --sharpest lleva la ventana a la pantalla de mayor escala (en cuanto aparece, antes de que
+//   cargue el documento), mide la primera página y recorre el documento entero de ida (hacia abajo) y otra vez de vuelta
 //   (hacia arriba), contando las páginas del DOM. Suma los Private Bytes del árbol de procesos (la
 //   app y sus WebView2): abierto, cada 2 s durante los recorridos y en reposo a 20 s y 60 s del
 //   último desplazamiento. RNF-03 falla si el reposo a 60 s llega a 400 MB, si algún pico llega a
@@ -39,6 +42,7 @@ import {
   PORT,
   ROOT,
   launch as launchApp,
+  placeOnSharpestMonitor,
   processTree,
   shutdown,
   sleep,
@@ -51,6 +55,7 @@ const option = (name, fallback) => {
   return i >= 0 ? args[i + 1] : fallback;
 };
 const mode = option('--mode', 'release');
+const exe = option('--exe') ? resolve(option('--exe')) : undefined; // otro build de release (A/B)
 const phase = option('--phase', 'all');
 const pdf = resolve(option('--pdf', join(ROOT, 'corpus', 'derivado', 'pdf-cervantes-mil-paginas.pdf')));
 const output = resolve(ROOT, option('--output', `.arnes/h0-desktop-${mode}.json`));
@@ -159,7 +164,7 @@ const dataDir = mkdtempSync(join(tmpdir(), 'pdefinitive-data-'));
 
 /** Arranca la app con `file` como argumento, como «Abrir con». */
 function launch(file) {
-  return launchApp({ args: [file], dataDir, mode });
+  return launchApp({ args: [file], dataDir, mode, exe });
 }
 
 async function performancePhase() {
@@ -169,10 +174,14 @@ async function performancePhase() {
     return { pdf, skipped: true };
   }
   const app = launch(pdf);
+  // Con --sharpest, en la pantalla de mayor escala, movida en cuanto aparece la ventana. Por defecto
+  // donde la abre Windows (la principal): llevarla a otra pantalla, sobre todo si la mueve otra GPU
+  // (portátil con dos), sube el proceso GPU unos 100 MB por sí solo y la medida no sería comparable.
+  const placing = args.includes('--sharpest') ? placeOnSharpestMonitor(app.pid) : Promise.resolve(null);
   const result = { pdf };
   let browser;
   try {
-    await runPerformancePhase(app, result, (b) => (browser = b));
+    await runPerformancePhase(app, result, placing, (b) => (browser = b));
   } finally {
     await browser?.close().catch(() => {});
     result.leftover_processes = await shutdown(app);
@@ -180,7 +189,7 @@ async function performancePhase() {
   return result;
 }
 
-async function runPerformancePhase(app, result, keepBrowser) {
+async function runPerformancePhase(app, result, placing, keepBrowser) {
   await waitForCdp(mode === 'release' ? 60_000 : 900_000);
   const browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
   keepBrowser(browser);
@@ -190,6 +199,7 @@ async function runPerformancePhase(app, result, keepBrowser) {
     .find((p) => APP_URL.test(p.url()));
   if (!page) throw new Error('no se encontró la página de la app');
   await page.locator('[data-page="1"][data-state="painted"]').waitFor({ timeout: 60_000 });
+  result.moved_to_scale = await placing;
   Object.assign(
     result,
     await page.evaluate(() => {
@@ -229,7 +239,17 @@ async function runPerformancePhase(app, result, keepBrowser) {
       });
       observer.observe(document.body, { childList: true, subtree: true });
       const viewer = document.querySelector('.viewer');
-      const frame = () => new Promise((r) => requestAnimationFrame(r));
+      // Fluidez: duración de cada cuadro durante el recorrido.
+      const frames = [];
+      let last = performance.now();
+      const frame = () =>
+        new Promise((r) =>
+          requestAnimationFrame((t) => {
+            frames.push(t - last);
+            last = t;
+            r();
+          }),
+        );
       const remaining = () =>
         direction === 'down'
           ? viewer.scrollTop + viewer.clientHeight < viewer.scrollHeight - 1
@@ -242,7 +262,14 @@ async function runPerformancePhase(app, result, keepBrowser) {
         steps++;
       }
       observer.disconnect();
-      return { steps, max };
+      frames.sort((a, b) => a - b);
+      return {
+        steps,
+        max,
+        frame_p95_ms: Math.round((frames[Math.floor(frames.length * 0.95)] ?? 0) * 10) / 10,
+        frame_max_ms: Math.round(frames.at(-1) ?? 0),
+        frames_over_50ms: frames.filter((d) => d > 50).length,
+      };
     }, direction);
     const end = Date.now();
     const pages = page.locator('[data-page]');

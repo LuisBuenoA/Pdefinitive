@@ -185,6 +185,9 @@ export function createWebPlatform(): Platform {
     },
     recentFiles: () => loadRecents(),
     updateRecent: (key, patch) => changeRecents((list) => updateRecent(list, key, patch)),
+    // El navegador no deja comprobar si un fichero sigue ahí: el mismo /ID con otra clave se trata
+    // como movido (guardar una versión nueva cambia el tamaño y la fecha, y con ellos la clave).
+    recentExists: async () => false,
     forgetRecent: (key) => changeRecents((list) => forgetRecent(list, key)),
     async readSettings() {
       return parseSettings(await readValue('settings'));

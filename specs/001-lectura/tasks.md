@@ -56,6 +56,10 @@ Esta tabla es la fuente única de atajos: la interfaz, el menú y los tests la l
 ### Pintado a zum alto
 Se pinta una base de cada página con un tope de resolución y, a zum alto, teselas nítidas solo de la zona visible.
 - **Base:** cada página montada se pinta entera a la escala de pantalla (zum × `devicePixelRatio`), con un tope de 4 MP por página y de 4.096 px de lado. Por debajo del tope (el caso normal, hasta un 150 % más o menos) la base ya es la imagen nítida, como en H0.
+  - La maquetación se cuenta en píxeles de dispositivo enteros: cada página cae en píxel entero y su caja mide exactamente el mapa de bits del motor, que el navegador pinta 1:1 (CA4).
+  - Si cambia `devicePixelRatio` (otra pantalla, otra escala de Windows, el zum del navegador), las páginas se vuelven a pintar a la nueva escala.
+  - Con `devicePixelRatio` 2 el tope ya actúa a 150 %: un A4 pediría 1.786 × 2.526 px (4,5 MP) y se pinta a 1.682 × 2.378 px, un 6 % menos por lado.
+  - El mapa de bits del motor entra en el lienzo con `putImageData` (lienzo 2D), no con `bitmaprenderer` ni `drawImage`. Con esos dos, Chromium sube cada página por la caché de imágenes de la GPU, que retiene unos 250 MB hasta 30 s después de parar. Al recorrer el PDF de 1.005 páginas con `devicePixelRatio` 1,25, el pico era de 662–664 MB; con `putImageData`, de 413–423 MB (RNF-03). Los píxeles se sacan del `ImageBitmap` con un lienzo de trabajo nuevo por página: con uno compartido, la memoria del renderizador sube en dientes de sierra. En el Worker, `createImageBitmap` recibe los píxeles directamente de la memoria del motor, sin la copia intermedia (pico de 384–392 MB). ADR-002 no cambia: el motor sigue devolviendo un `ImageBitmap`.
 - **Teselas de detalle:** si la página, a escala de pantalla, pasa del tope:
   - la base se pinta en el tope y se ve ampliada;
   - encima van teselas nítidas de 1.024 × 1.024 px de dispositivo, que cubren solo la parte visible de la página, más media pantalla de margen;
@@ -198,13 +202,16 @@ D-03 sigue en pie: el gancho no puede llegar al binario que se publique (antes d
   - `open()` y `startupFile()` devuelven además una clave de identidad: la ruta en el escritorio; nombre, tamaño y fecha en la web;
   - `onOpenRequest(cb)` recibe lo soltado y la instancia única;
   - `reopen(ref)` vuelve a leer un fichero (P5 y recientes);
-  - `recentFiles()`, `updateRecent()` y `forgetRecent()`, más `readSettings()` y `saveSettings()`;
+  - `recentFiles()`, `updateRecent()`, `recentExists()` y `forgetRecent()`, más `readSettings()` y `saveSettings()`. `recentExists()` distingue un fichero movido de una copia (F-07): en el escritorio pregunta a Rust (`recent_exists`, solo para rutas de recientes); en la web es siempre `false`;
   - en la web, IndexedDB para ajustes y recientes, y el `File` como `ref`.
 - Test primero (vitest), sobre el modelo de datos v1:
   - validación de los datos;
   - un fichero ilegible o de otra versión da los valores por defecto;
   - los recientes son los 10 últimos;
-  - la identidad va por `/ID` y, sin él, por el camino de reserva.
+  - la identidad va por `/ID` y, sin él, por el camino de reserva;
+  - mismo `/ID` en otra ruta: si la antigua ya no existe, la entrada nueva la sustituye y hereda su posición; si sigue existiendo, quedan las dos (y `cargo test` de `recent_exists`).
+
+  Además, E2E-escritorio: dos copias del mismo PDF en rutas distintas dejan dos entradas; mover una deja una, con su posición.
 
 **T-08 · Tokens de tema.** Criterios: «Aspecto», base de CA13.
 - Qué: la paleta de la maqueta pasa a `src/ui/theme/tokens.ts`, con sus pares declarados y las variables CSS de los dos temas. Se adapta de Códex `lib/tema/{tokens,contraste}.ts` y su test (MIT, mismo autor).

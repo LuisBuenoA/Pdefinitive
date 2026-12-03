@@ -92,6 +92,9 @@ export function createTauriPlatform(): Platform {
     async updateRecent(key, patch) {
       await call('update_recent', { path: key, ...patch });
     },
+    recentExists(entry) {
+      return call<boolean>('recent_exists', { path: entry.key });
+    },
     async forgetRecent(key) {
       await call('forget_recent', { path: key });
     },

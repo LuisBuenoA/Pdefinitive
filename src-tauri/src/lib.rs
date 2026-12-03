@@ -111,6 +111,12 @@ fn update_recent(
     lock(&state).update_recent(&path, identity, page_count, position);
 }
 
+/// ¿Sigue existiendo el fichero de un reciente? (F-07: movido o copia). Solo rutas de recientes.
+#[tauri::command]
+fn recent_exists(path: String, state: Shared<'_>) -> Result<bool, FileError> {
+    lock(&state).recent_exists(&path)
+}
+
 #[tauri::command]
 fn forget_recent(path: String, state: Shared<'_>) {
     lock(&state).forget(&path);
@@ -374,6 +380,7 @@ pub fn run() {
             open_recent,
             recent_files,
             update_recent,
+            recent_exists,
             forget_recent,
             read_settings,
             save_settings,

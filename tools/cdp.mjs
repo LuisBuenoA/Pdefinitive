@@ -117,12 +117,12 @@ export async function waitForCdp(timeoutMs) {
 /**
  * Arranca la app con `args` (el PDF, como «Abrir con»). `dataDir` es su carpeta de datos
  * (`PDEFINITIVE_DATA_DIR`): una temporal, para no tocar los recientes ni los ajustes del usuario.
- * `mode` dev usa `pnpm tauri dev`.
+ * `mode` dev usa `pnpm tauri dev`. `exe` permite medir otro build de release (comparaciones A/B).
  */
-export function launch({ args = [], dataDir, mode = 'release', cdp = true }) {
+export function launch({ args = [], dataDir, mode = 'release', cdp = true, exe = EXE }) {
   const env = { ...process.env, PDEFINITIVE_DATA_DIR: dataDir };
   if (cdp) env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${PORT}`;
-  if (mode === 'release') return spawn(EXE, args, { env, stdio: 'ignore' });
+  if (mode === 'release') return spawn(exe, args, { env, stdio: 'ignore' });
   const quoted = args.map((a) => `"${a}"`).join(' ');
   return spawn(`pnpm tauri dev -- -- ${quoted}`, { env, cwd: ROOT, shell: true, stdio: 'ignore' });
 }
@@ -137,6 +137,94 @@ export async function connect(timeoutMs = 60_000) {
     .find((p) => APP_URL.test(p.url()));
   if (!page) throw new Error('no se encontró la página de la app');
   return { browser, page };
+}
+
+// Pantallas (con su escala) y mover la ventana principal de un proceso, por Win32.
+const WIN32 = `Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices;
+public static class PdWin {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+  delegate bool EnumProc(IntPtr h, IntPtr hdc, ref RECT r, IntPtr d);
+  [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, EnumProc f, IntPtr d);
+  [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr h, ref MONITORINFO i);
+  [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr h, int type, out uint x, out uint y);
+  [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  public static string Monitors() {
+    SetThreadDpiAwarenessContext(new IntPtr(-4));
+    var list = new List<string>();
+    EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr h, IntPtr hdc, ref RECT r, IntPtr d) => {
+      var i = new MONITORINFO(); i.cbSize = Marshal.SizeOf(i); GetMonitorInfo(h, ref i);
+      uint x, y; GetDpiForMonitor(h, 0, out x, out y);
+      list.Add(string.Format("{{\\"left\\":{0},\\"top\\":{1},\\"scale\\":{2}}}", i.rcWork.L, i.rcWork.T, (x / 96.0).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+      return true; }, IntPtr.Zero);
+    return "[" + string.Join(",", list) + "]";
+  }
+}
+'@`;
+
+const powershell = (command) =>
+  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+    encoding: 'utf8',
+    windowsHide: true,
+  }).trim();
+
+/** Pantallas: esquina de su zona de trabajo (píxeles físicos) y escala (devicePixelRatio). */
+export function monitors() {
+  return JSON.parse(powershell(`${WIN32}\n[PdWin]::Monitors()`));
+}
+
+/** La pantalla de mayor escala (devicePixelRatio), si hay varias con escalas distintas; si no, null. */
+export function sharpestMonitor() {
+  const list = monitors();
+  const target = list.reduce((a, b) => (b.scale > a.scale ? b : a));
+  return target.scale > Math.min(...list.map((m) => m.scale)) ? target : null;
+}
+
+// Espera a que el proceso tenga ventana (hasta 30 s) y la lleva a la pantalla. SWP_NOSIZE |
+// SWP_NOZORDER | SWP_NOACTIVATE: el sistema ajusta el tamaño físico al cambiar de DPI.
+const moveScript = (pid, target) => `${WIN32}
+$deadline = (Get-Date).AddSeconds(30)
+do {
+  $p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue
+  $h = if ($p) { $p.MainWindowHandle } else { [IntPtr]::Zero }
+  if ($h -ne [IntPtr]::Zero) { break }
+  Start-Sleep -Milliseconds 20
+} while ((Get-Date) -lt $deadline)
+if ($h -eq [IntPtr]::Zero) { exit 1 }
+[PdWin]::SetWindowPos($h, [IntPtr]::Zero, ${target.left + 40}, ${target.top + 40}, 0, 0, 0x15) | Out-Null`;
+
+/**
+ * Lleva la ventana de la app a la pantalla de mayor escala en cuanto aparece, antes de que cargue el
+ * documento: Windows la abre en la principal, y sin esto la medida dependería de cuál sea. Se resuelve
+ * con la escala de destino (null si no hay pantallas con escalas distintas o no se pudo mover).
+ */
+export function placeOnSharpestMonitor(pid) {
+  const target = sharpestMonitor();
+  if (!target) return Promise.resolve(null);
+  const mover = spawn(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', moveScript(pid, target)],
+    {
+      stdio: 'ignore',
+      windowsHide: true,
+    },
+  );
+  return new Promise((r) => mover.on('exit', (code) => r(code === 0 ? target.scale : null)));
+}
+
+/** Lleva ya la ventana a esa pantalla (de `monitors()`), como si el usuario la arrastrara. */
+export function moveToMonitor(pid, target) {
+  powershell(moveScript(pid, target));
+}
+
+/** Lleva ya la ventana a la pantalla de mayor escala; devuelve su escala, o null si no hay. */
+export function moveToSharpestMonitor(pid) {
+  const target = sharpestMonitor();
+  if (!target) return null;
+  moveToMonitor(pid, target);
+  return target.scale;
 }
 
 /** Mata el árbol de la app y devuelve lo que quede vivo (debe quedar nada). */

@@ -8,6 +8,7 @@ import {
   parseSettings,
   registerRecent,
   restoreFor,
+  sameDocumentElsewhere,
   updateRecent,
   type FileFacts,
   type RecentFile,
@@ -137,13 +138,15 @@ describe('where a document reopens (F-07, ADR-004)', () => {
     })[0];
   const other = { ...position, page: 7 };
 
+  const none = new Set<string>(); // ninguna de las otras rutas existe ya
+
   test('its own entry, if it is the same document', () => {
     const list = [opened(1, 'id:ab', position)];
-    expect(restoreFor(list, facts(1).key, 'id:ab')).toEqual({ position, forget: [] });
+    expect(restoreFor(list, facts(1).key, 'id:ab', none)).toEqual({ position, forget: [] });
   });
 
   test('a never-opened entry (just registered) has nothing to restore', () => {
-    expect(restoreFor(registerRecent([], facts(1), 1), facts(1).key, 'id:ab')).toEqual({
+    expect(restoreFor(registerRecent([], facts(1), 1), facts(1).key, 'id:ab', none)).toEqual({
       position: null,
       forget: [],
     });
@@ -151,23 +154,55 @@ describe('where a document reopens (F-07, ADR-004)', () => {
 
   test('another document now at the same path does not take its position', () => {
     const list = [opened(1, 'id:ab', position)];
-    expect(restoreFor(list, facts(1).key, 'id:cd')).toEqual({ position: null, forget: [] });
+    expect(restoreFor(list, facts(1).key, 'id:cd', none)).toEqual({ position: null, forget: [] });
   });
 
-  test('moved or renamed (same /ID, another key): the old entry gives its position and leaves', () => {
+  test('the other entries of the same /ID are the ones to check on disk', () => {
+    const list = [
+      registerRecent([], facts(2), 9)[0],
+      opened(1, 'id:ab', position),
+      opened(3, 'id:cd', other),
+    ];
+    expect(sameDocumentElsewhere(list, facts(2).key, 'id:ab').map((e) => e.key)).toEqual([facts(1).key]);
+  });
+
+  test('moved (same /ID, the old path no longer exists): the old entry gives its position and leaves', () => {
     const list = [
       registerRecent([], facts(2), 9)[0],
       opened(1, 'id:ab', position),
       opened(3, 'id:ab', other),
     ];
-    expect(restoreFor(list, facts(2).key, 'id:ab')).toEqual({
+    expect(restoreFor(list, facts(2).key, 'id:ab', none)).toEqual({
       position,
       forget: [facts(1).key, facts(3).key],
     });
   });
 
-  test('its own position wins over another entry of the same document', () => {
+  test('a copy (same /ID, the old path still exists): both entries stay, each with its own position', () => {
+    const list = [registerRecent([], facts(2), 9)[0], opened(1, 'id:ab', position)];
+    expect(restoreFor(list, facts(2).key, 'id:ab', new Set([facts(1).key]))).toEqual({
+      position: null,
+      forget: [],
+    });
+  });
+
+  test('a copy and a moved file at once: only the moved one leaves and gives its position', () => {
+    const list = [
+      registerRecent([], facts(2), 9)[0],
+      opened(1, 'id:ab', position),
+      opened(3, 'id:ab', other),
+    ];
+    expect(restoreFor(list, facts(2).key, 'id:ab', new Set([facts(1).key]))).toEqual({
+      position: other,
+      forget: [facts(3).key],
+    });
+  });
+
+  test('its own position wins over a moved entry of the same document', () => {
     const list = [opened(2, 'id:ab', other), opened(1, 'id:ab', position)];
-    expect(restoreFor(list, facts(2).key, 'id:ab')).toEqual({ position: other, forget: [facts(1).key] });
+    expect(restoreFor(list, facts(2).key, 'id:ab', none)).toEqual({
+      position: other,
+      forget: [facts(1).key],
+    });
   });
 });

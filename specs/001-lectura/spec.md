@@ -115,6 +115,10 @@ A primera vista, solo el documento y una barra fina.
   - al cerrar la app.
 - Según ADR-004:
   - el documento se identifica por el primer elemento de su `/ID`, que no cambia al guardar; si no tiene `/ID`, por ruta (en la web, nombre), tamaño y fecha;
+  - si se abre un documento con el mismo `/ID` que un reciente de otra ruta:
+    - si la ruta antigua ya no existe, es el mismo fichero movido: su entrada sustituye a la antigua y hereda la posición;
+    - si la ruta antigua sigue existiendo, es una copia: quedan las dos entradas en la lista, cada una con su posición;
+    - en la web, que no puede comprobar si un fichero sigue existiendo, se trata siempre como movido;
   - los datos van en JSON versionado (`"version": 1`), en el directorio de datos de la app (escritorio) o en IndexedDB (web), siempre a través de `Platform`.
 - Escritorio: un clic en un reciente lo abre sin diálogo. Si el fichero ya no existe, la app lo dice y lo quita de la lista.
 - Web: el navegador no deja reabrir un fichero sin que el usuario lo elija.
@@ -235,6 +239,7 @@ El mantenedor revisó y aprobó la maqueta el 2026-12-03 (brief §5).
 - **CA3 (F-01):** al abrir un PDF con contraseña, la app la pide. Si es incorrecta, lo dice y deja reintentar; con la correcta, lo abre; cancelar no abre pestaña.
 - **CA4 (F-02):**
   - Con ajustar al ancho, ajustar a la página, 100 %, un porcentaje escrito, Ctrl++ / Ctrl+− y Ctrl+rueda, la página se pinta del tamaño esperado (± 1 px), y la que estaba en el centro de la vista sigue en el centro.
+  - Con devicePixelRatio 1, 1,5 y 2 (emulado), el lienzo de la página tiene tamaño CSS × devicePixelRatio píxeles (± 1) y su contenido coincide píxel a píxel con el render directo del motor a esa escala. Vale por debajo del tope de la base que fija `tasks.md` (4 MP por página); por encima, el lienzo se queda en el tope.
   - Girar la vista pone la página apaisada; cuatro giros la dejan como estaba.
   - En el PDF de 1.000 páginas, Ctrl+G con 500 deja arriba la página 500. Un número fuera de rango no mueve la vista.
   - «Página n de N» aparece al desplazarse y se recoge al parar.

@@ -4,6 +4,7 @@
   import { t } from '../i18n/i18n.svelte';
   import { computeLayout, mountedPages, positionAt, scrollTopFor, type Layout } from './layout';
   import Page from './Page.svelte';
+  import { currentPixelRatio, watchPixelRatio } from './pixelRatio';
 
   type Place = { page: number; offset: number };
 
@@ -36,9 +37,10 @@
   let scrollTop = $state(0);
   let framePending = false;
   let destroyed = false;
-  const dpr = typeof devicePixelRatio === 'number' && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  /** Cambia con la pantalla: la maquetación y el pintado lo siguen (CA4). */
+  let dpr = $state(currentPixelRatio());
 
-  const layout = $derived(computeLayout(sizes, width));
+  const layout = $derived(computeLayout(sizes, width, dpr));
   const mounted = $derived.by(() => {
     const r = mountedPages(layout, scrollTop, height);
     return r ? Array.from({ length: r.end - r.start + 1 }, (_, k) => r.start + k) : [];
@@ -87,7 +89,11 @@
 
   onMount(() => {
     if (autofocus) container.focus({ preventScroll: true });
-    return () => (destroyed = true);
+    const stopWatching = watchPixelRatio((ratio) => (dpr = ratio));
+    return () => {
+      destroyed = true;
+      stopWatching();
+    };
   });
 
   function onScroll() {
@@ -125,9 +131,10 @@
         {id}
         {index}
         top={layout.tops[index]}
+        left={layout.lefts[index]}
         width={layout.widths[index]}
         height={layout.heights[index]}
-        scale={layout.scale * dpr}
+        scale={layout.renderScales[index]}
         {onpainted}
       />
     {/each}

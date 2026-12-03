@@ -92,20 +92,31 @@ export function forgetRecent(list: readonly RecentFile[], key: string): RecentFi
   return list.filter((e) => e.key !== key);
 }
 
-/** Dónde se reabre un documento recién abierto con la clave `key` y la identidad `identity`:
- *  - en la posición de su propia entrada, si es el mismo documento;
- *  - si no, en la de otra entrada con la misma identidad (el fichero se movió, se renombró o se
- *    guardó con otra fecha).
- *  Las otras entradas con su identidad sobran: el documento sigue en recientes con su clave nueva. */
+/** Las entradas de otras claves con la misma identidad: hay que mirar si su fichero sigue existiendo. */
+export function sameDocumentElsewhere(
+  list: readonly RecentFile[],
+  key: string,
+  identity: string,
+): RecentFile[] {
+  return list.filter((e) => e.key !== key && e.identity === identity);
+}
+
+/** Dónde se reabre un documento recién abierto con la clave `key` y la identidad `identity` (F-07).
+ *  `stillThere` son las claves de otras entradas con esa identidad cuyo fichero sigue existiendo.
+ *  - En la posición de su propia entrada, si es el mismo documento.
+ *  - Si no, en la de otra entrada de esa identidad cuyo fichero ya no existe: se movió o se renombró.
+ *    Esa entrada sobra (el documento sigue en recientes con su clave nueva).
+ *  - Las entradas cuyo fichero sigue existiendo son copias: se quedan, cada una con su posición. */
 export function restoreFor(
   list: readonly RecentFile[],
   key: string,
   identity: string,
+  stillThere: ReadonlySet<string>,
 ): { position: Position | null; forget: string[] } {
   const own = list.find((e) => e.key === key && e.identity === identity);
-  const others = list.filter((e) => e.key !== key && e.identity === identity);
-  const position = own?.position ?? others.find((e) => e.position)?.position ?? null;
-  return { position, forget: others.map((e) => e.key) };
+  const moved = sameDocumentElsewhere(list, key, identity).filter((e) => !stillThere.has(e.key));
+  const position = own?.position ?? moved.find((e) => e.position)?.position ?? null;
+  return { position, forget: moved.map((e) => e.key) };
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> =>

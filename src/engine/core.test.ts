@@ -58,6 +58,21 @@ describe('engine core', () => {
     core.close(id);
   });
 
+  test('renderInPlace hands over the same pixels as render, without copying them', () => {
+    const { id } = core.open(readFixture('varias-paginas.pdf'));
+    const copy = core.render(id, 1, 0.5);
+    const same = core.renderInPlace(id, 1, 0.5, (rgba) => {
+      expect(rgba.pixels.buffer.byteLength).toBeGreaterThan(rgba.pixels.length); // la memoria del motor
+      return (
+        rgba.width === copy.width &&
+        rgba.height === copy.height &&
+        rgba.pixels.every((v, i) => v === copy.pixels[i])
+      );
+    });
+    expect(same).toBe(true);
+    core.close(id);
+  });
+
   test('a corrupt PDF gives a format error and the engine keeps working', () => {
     expect(codeOf(() => core.open(readFixture('corrupto.pdf')))).toBe('format');
     expect(codeOf(() => core.open(new Uint8Array()))).toBe('format');

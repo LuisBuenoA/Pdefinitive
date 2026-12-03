@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { EngineError, type DocumentId, type Engine, type Size } from '../engine/engine';
-  import { documentIdentity, restoreFor, type Zoom } from '../platform/appdata';
+  import { documentIdentity, restoreFor, sameDocumentElsewhere, type Zoom } from '../platform/appdata';
   import { ReadError, type OpenedFile, type Platform, type RecentFile } from '../platform/platform';
   import EmptyScreen from './EmptyScreen.svelte';
   import { i18n, t, type Values } from './i18n/i18n.svelte';
@@ -160,7 +160,15 @@
   async function finishOpen(file: OpenedFile, docId: DocumentId): Promise<void> {
     const [sizes, fileId] = await Promise.all([engine.pageSizes(docId), engine.fileId(docId)]);
     const identity = documentIdentity(fileId, file);
-    const { position, forget } = restoreFor(await platform.recentFiles().catch(() => []), file.key, identity);
+    const list = await platform.recentFiles().catch(() => []);
+    // Mismo /ID en otra ruta: movido si esa ruta ya no existe, copia si sigue (F-07). Si no se puede
+    // saber, se da por copia y no se pierde nada.
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- local y de un solo uso, no es estado
+    const stillThere = new Set<string>();
+    for (const entry of sameDocumentElsewhere(list, file.key, identity)) {
+      if (await platform.recentExists(entry).catch(() => true)) stillThere.add(entry.key);
+    }
+    const { position, forget } = restoreFor(list, file.key, identity, stillThere);
     for (const key of forget) await platform.forgetRecent(key).catch(() => {});
     captureActive();
     saver.flush();

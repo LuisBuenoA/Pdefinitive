@@ -315,6 +315,25 @@ impl AppState {
         }
     }
 
+    /// ¿Sigue existiendo el fichero de un reciente? Distingue, cuando dos rutas tienen el mismo `/ID`,
+    /// un fichero movido (la ruta antigua ya no está) de una copia (están las dos) (F-07). Solo para
+    /// rutas de recientes: no sirve para sondear el disco.
+    pub fn recent_exists(&self, key: &str) -> Result<bool, FileError> {
+        if !self.recents.iter().any(|e| e.key == key) {
+            return Err(FileError::new(
+                FileErrorCode::NotAllowed,
+                format!("{key}: no está en recientes"),
+            ));
+        }
+        // Ante otro error (una unidad de red sin conexión, permisos) se da por existente: así no se
+        // pierde una entrada que puede volver.
+        match std::fs::metadata(key) {
+            Ok(meta) => Ok(meta.is_file()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(_) => Ok(true),
+        }
+    }
+
     pub fn forget(&mut self, key: &str) {
         let before = self.recents.len();
         self.recents.retain(|e| e.key != key);
@@ -572,6 +591,25 @@ mod tests {
         assert!(state.recents().is_empty());
         assert_eq!(
             state.open_recent("C:/no/esta.pdf").unwrap_err().code,
+            FileErrorCode::NotAllowed
+        );
+    }
+
+    #[test]
+    fn a_recent_exists_until_it_is_moved_and_only_recents_can_be_asked() {
+        let s = Setup::new("exists");
+        let mut state = s.state();
+        let info = state.choose_to_open(&s.chosen).unwrap();
+        assert!(state.recent_exists(&info.path).unwrap());
+        // Una copia en otra ruta no cambia nada: la original sigue ahí.
+        std::fs::copy(&s.chosen, s.root.join("docs").join("copia.pdf")).unwrap();
+        assert!(state.recent_exists(&info.path).unwrap());
+        // Movido: la ruta del reciente ya no existe.
+        std::fs::rename(&s.chosen, s.root.join("docs").join("movido.pdf")).unwrap();
+        assert!(!state.recent_exists(&info.path).unwrap());
+        let other = s.other.to_string_lossy().into_owned();
+        assert_eq!(
+            state.recent_exists(&other).unwrap_err().code,
             FileErrorCode::NotAllowed
         );
     }
