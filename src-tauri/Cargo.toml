@@ -1,0 +1,27 @@
+[package]
+name = "pdefinitive"
+version = "0.0.0"
+description = "Lector de PDF libre para Windows, Mac, Linux y web"
+license = "MIT"
+edition = "2021"
+rust-version = "1.85"
+
+[lib]
+name = "pdefinitive_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+# Ya están en el árbol de Tauri: no añaden ningún crate nuevo.
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
+
+[profile.release]
+strip = true
