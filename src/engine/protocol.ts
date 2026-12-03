@@ -1,0 +1,85 @@
+/**
+ * Contrato del motor (ADR-002): tipos compartidos entre el hilo de la interfaz y el Worker.
+ * Todo es asíncrono y por identificador de documento.
+ */
+
+export type DocumentId = number;
+
+/** Tamaño de una página en puntos PDF (1/72 de pulgada), ya girada según su /Rotate. */
+export interface Size {
+  width: number;
+  height: number;
+}
+
+/** Rectángulo en el espacio de usuario PDF de la página: puntos, origen abajo a la izquierda. */
+export interface Rect {
+  left: number;
+  bottom: number;
+  right: number;
+  top: number;
+}
+
+/** Color RGB 0–255 y opacidad 0–1. */
+export interface Color {
+  r: number;
+  g: number;
+  b: number;
+  opacity: number;
+}
+
+export interface OpenDocument {
+  id: DocumentId;
+  pageCount: number;
+}
+
+export interface Annotation {
+  subtype: string;
+}
+
+export type ErrorCode =
+  | 'format' // el fichero no es un PDF legible
+  | 'password' // falta la contraseña o no es correcta
+  | 'security' // esquema de seguridad no admitido
+  | 'document' // identificador desconocido o ya cerrado
+  | 'page' // número de página fuera de rango o página ilegible
+  | 'operation' // PDFium rechazó la operación
+  | 'cancelled' // la petición quedó obsoleta
+  | 'engine_crashed' // el Worker murió; se reinicia solo
+  | 'unknown';
+
+export interface SerializedError {
+  code: ErrorCode;
+  message: string;
+}
+
+export class EngineError extends Error {
+  readonly code: ErrorCode;
+  constructor(code: ErrorCode, message: string) {
+    super(message);
+    this.name = 'EngineError';
+    this.code = code;
+  }
+}
+
+/** Operaciones del Worker: nombre → [argumentos, resultado]. */
+export interface Operations {
+  open: [{ data: ArrayBuffer; password?: string }, OpenDocument];
+  pageSizes: [{ id: DocumentId }, Size[]];
+  render: [{ id: DocumentId; page: number; scale: number }, ImageBitmap];
+  createHighlight: [{ id: DocumentId; page: number; rects: Rect[]; color: Color }, void];
+  annotations: [{ id: DocumentId; page: number }, Annotation[]];
+  save: [{ id: DocumentId; incremental: boolean }, ArrayBuffer];
+  close: [{ id: DocumentId }, void];
+}
+
+export type OperationName = keyof Operations;
+
+export type WorkerRequest =
+  | { type: 'request'; num: number; op: OperationName; args: Operations[OperationName][0] }
+  | { type: 'cancel'; num: number };
+
+export type WorkerResponse =
+  | { type: 'ready' }
+  | { type: 'ok'; num: number; result: unknown }
+  | { type: 'error'; num: number; error: SerializedError }
+  | { type: 'crashed'; error: SerializedError };

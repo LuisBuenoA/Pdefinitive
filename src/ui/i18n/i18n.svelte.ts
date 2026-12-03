@@ -3,42 +3,42 @@
  * identificador filtrado a la pantalla. El idioma es un `$state` compartido: cambiarlo redibuja
  * todos los textos sin reiniciar.
  */
-import { CATALOGOS, IDIOMA_POR_DEFECTO, IDIOMAS, type Catalogo, type Idioma } from './catalogos';
+import { CATALOGS, DEFAULT_LOCALE, LOCALES, type Catalog, type Locale } from './catalogs';
 
-export type Valores = Readonly<Record<string, string | number>>;
+export type Values = Readonly<Record<string, string | number>>;
 
-/** Pura: resuelve `clave` en `catalogo` e interpola `{marcadores}`. Lanza si falta algo. */
-export function resuelve(catalogo: Catalogo, clave: string, valores: Valores = {}): string {
-  const plantilla = catalogo[clave];
-  if (plantilla === undefined) throw new Error(`i18n: no existe la clave ${JSON.stringify(clave)}`);
-  return plantilla.replace(/\{(\w+)\}/g, (_, nombre: string) => {
-    if (!(nombre in valores)) throw new Error(`i18n: falta el valor {${nombre}} de ${JSON.stringify(clave)}`);
-    return String(valores[nombre]);
+/** Pura: resuelve `key` en `catalog` e interpola `{marcadores}`. Lanza si falta algo. */
+export function resolve(catalog: Catalog, key: string, values: Values = {}): string {
+  const template = catalog[key];
+  if (template === undefined) throw new Error(`i18n: no existe la clave ${JSON.stringify(key)}`);
+  return template.replace(/\{(\w+)\}/g, (_, name: string) => {
+    if (!(name in values)) throw new Error(`i18n: falta el valor {${name}} de ${JSON.stringify(key)}`);
+    return String(values[name]);
   });
 }
 
-export function idiomaDelSistema(preferidos: readonly string[]): Idioma {
-  for (const etiqueta of preferidos) {
-    const base = etiqueta.toLowerCase().split('-')[0];
-    if ((IDIOMAS as readonly string[]).includes(base)) return base as Idioma;
+export function systemLocale(preferred: readonly string[]): Locale {
+  for (const tag of preferred) {
+    const base = tag.toLowerCase().split('-')[0];
+    if ((LOCALES as readonly string[]).includes(base)) return base as Locale;
   }
-  return IDIOMA_POR_DEFECTO;
+  return DEFAULT_LOCALE;
 }
 
-const estado = $state<{ idioma: Idioma }>({
-  idioma: typeof navigator === 'undefined' ? IDIOMA_POR_DEFECTO : idiomaDelSistema(navigator.languages ?? []),
+const state = $state<{ locale: Locale }>({
+  locale: typeof navigator === 'undefined' ? DEFAULT_LOCALE : systemLocale(navigator.languages ?? []),
 });
 
 export const i18n = {
-  get idioma(): Idioma {
-    return estado.idioma;
+  get locale(): Locale {
+    return state.locale;
   },
-  cambia(idioma: Idioma): void {
-    estado.idioma = idioma;
+  setLocale(locale: Locale): void {
+    state.locale = locale;
   },
 };
 
 /** Texto de interfaz en el idioma actual. Reactivo dentro de componentes. */
-export function t(clave: string, valores?: Valores): string {
-  return resuelve(CATALOGOS[estado.idioma], clave, valores);
+export function t(key: string, values?: Values): string {
+  return resolve(CATALOGS[state.locale], key, values);
 }

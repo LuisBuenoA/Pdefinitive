@@ -33,7 +33,7 @@ export default [
   },
   {
     // Corre en Node, pero las funciones de `page.evaluate` se ejecutan en WebView2.
-    files: ['tools/mide-escritorio.mjs'],
+    files: ['tools/measure-desktop.mjs'],
     languageOptions: { globals: { ...globals.node, ...globals.browser } },
   },
   {

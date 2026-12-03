@@ -12,8 +12,8 @@ Documentos rectores: `docs/constitucion.md`, `docs/brief.md`, `docs/adr.md`. Lé
 - Lint y formato: `pnpm lint`
 
 ## Estructura
-- `src/motor/`: Worker con PDFium (ADR-002). Único sitio que importa `@embedpdf/pdfium`.
-- `src/plataforma/`: interfaz `Plataforma` y sus implementaciones `tauri.ts` y `web.ts` (ADR-001, ADR-004).
+- `src/engine/`: Worker con PDFium (ADR-002). Único sitio que importa `@embedpdf/pdfium`.
+- `src/platform/`: interfaz `Platform` y sus implementaciones `tauri.ts` y `web.ts` (ADR-001, ADR-004).
 - `src/ui/`: componentes Svelte 5.
 - `src-tauri/`: configuración de Tauri; Rust mínimo.
 - `specs/NNN-nombre/`: `spec.md` y `tasks.md` de cada funcionalidad.
@@ -23,7 +23,7 @@ Documentos rectores: `docs/constitucion.md`, `docs/brief.md`, `docs/adr.md`. Lé
 ## Estilo
 - Código, identificadores y commits en inglés. Documentación, specs y comunicación en español.
 - Textos de interfaz por i18n (es/en) desde el primer componente.
-- Rutas a través de `Plataforma`; nunca rutas absolutas ni separadores fijos.
+- Rutas a través de `Platform`; nunca rutas absolutas ni separadores fijos.
 
 ## Reglas innegociables
 - Ciclo por funcionalidad: spec breve (objetivo, requisitos, criterios de aceptación) → tareas → implementación con tests → validación. Sin spec aprobada no hay código de producción.
@@ -39,7 +39,7 @@ Documentos rectores: `docs/constitucion.md`, `docs/brief.md`, `docs/adr.md`. Lé
 ## Suite completa y procesos largos
 - `pnpm test` completo lo lanza el mantenedor. Claude Code solo lo lanza si se le pide expresamente: `pnpm test *> log`, sin tocar ni ejecutar nada hasta que termine, y entrega el log sin resumir. Nunca por iniciativa propia en mitad de una tarea.
 - Las salidas largas van a un fichero en `.arnes\`; se lee solo el resumen o los fallos. Nunca se vuelca entero un log ni un JSON.
-- Los procesos largos se lanzan con plazo (`node tools/con-plazo.mjs SEGUNDOS --salida .arnes\<fichero> -- <orden>`), que mata el árbol entero si se agota. Después de parar algo, comprueba que no queda ningún `node.exe`, `pdefinitive.exe` ni WebView2 de la app.
+- Los procesos largos se lanzan con plazo (`node tools/with-timeout.mjs SEGUNDOS --output .arnes\<fichero> -- <orden>`), que mata el árbol entero si se agota. Después de parar algo, comprueba que no queda ningún `node.exe`, `pdefinitive.exe` ni WebView2 de la app.
 
 ## Reporte de cierre para el chat
 Al terminar una tarea o funcionalidad, o al quedar bloqueado, entrega un único bloque con este formato exacto:

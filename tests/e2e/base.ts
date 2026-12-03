@@ -2,62 +2,62 @@ import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test as base, expect, type Page } from '@playwright/test';
 
-export const RAIZ = join(import.meta.dirname, '..', '..');
-export const FIXTURES = join(RAIZ, 'fixtures');
-export const ARNES = join(RAIZ, '.arnes');
-export const MIL_PAGINAS = join(RAIZ, 'corpus', 'derivado', 'pdf-cervantes-mil-paginas.pdf');
-export const HAY_CORPUS = existsSync(MIL_PAGINAS);
-export const MEDIDA_PRIMERA_PAGINA = 'pdefinitive:abrir→primera-pagina';
-export const MARCA_MOTOR_LISTO = 'pdefinitive:motor-listo';
+export const ROOT = join(import.meta.dirname, '..', '..');
+export const FIXTURES = join(ROOT, 'fixtures');
+export const OUT_DIR = join(ROOT, '.arnes');
+export const THOUSAND_PAGES = join(ROOT, 'corpus', 'derivado', 'pdf-cervantes-mil-paginas.pdf');
+export const HAS_CORPUS = existsSync(THOUSAND_PAGES);
+export const MEASURE_FIRST_PAGE = 'pdefinitive:open→first-page';
+export const MARK_ENGINE_READY = 'pdefinitive:engine-ready';
 
 /**
  * CA5, en todos los tests: toda petición del navegador (páginas y Workers) es del propio origen.
  * Se escucha en el contexto para no perder las del Worker del motor.
  */
-export const test = base.extend<{ peticiones: string[] }>({
-  peticiones: [
+export const test = base.extend<{ requests: string[] }>({
+  requests: [
     async ({ context, baseURL }, use) => {
       const urls: string[] = [];
-      context.on('request', (peticion) => urls.push(peticion.url()));
+      context.on('request', (request) => urls.push(request.url()));
       await use(urls);
-      const origen = new URL(baseURL!).origin;
-      const ajenas = urls.filter((u) => !/^(blob|data):/.test(u) && new URL(u).origin !== origen);
-      expect(ajenas, 'peticiones fuera del propio origen').toEqual([]);
+      const origin = new URL(baseURL!).origin;
+      const foreign = urls.filter((u) => !/^(blob|data):/.test(u) && new URL(u).origin !== origin);
+      expect(foreign, 'peticiones fuera del propio origen').toEqual([]);
     },
     { auto: true },
   ],
 });
 export { expect };
 
-export async function abrePdf(page: Page, ruta: string): Promise<void> {
-  const [selector] = await Promise.all([
+export async function openPdf(page: Page, path: string): Promise<void> {
+  const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
     page.getByRole('button', { name: 'Abrir', exact: true }).click(),
   ]);
-  await selector.setFiles(ruta);
+  await chooser.setFiles(path);
 }
 
-export function pagina(page: Page, numero: number) {
-  return page.locator(`[data-pagina="${numero}"]`);
+export function pdfPage(page: Page, number: number) {
+  return page.locator(`[data-page="${number}"]`);
 }
 
-export async function esperaPintada(page: Page, numero: number): Promise<void> {
-  await expect(pagina(page, numero)).toHaveAttribute('data-estado', 'pintada');
+export async function waitPainted(page: Page, number: number): Promise<void> {
+  await expect(pdfPage(page, number)).toHaveAttribute('data-state', 'painted');
 }
 
-export async function esperaMotor(page: Page): Promise<number> {
-  await page.waitForFunction((m) => performance.getEntriesByName(m).length > 0, MARCA_MOTOR_LISTO);
-  return page.evaluate((m) => performance.getEntriesByName(m)[0].startTime, MARCA_MOTOR_LISTO);
+export async function waitEngine(page: Page): Promise<number> {
+  await page.waitForFunction((m) => performance.getEntriesByName(m).length > 0, MARK_ENGINE_READY);
+  return page.evaluate((m) => performance.getEntriesByName(m)[0].startTime, MARK_ENGINE_READY);
 }
 
-export async function msPrimeraPagina(page: Page): Promise<number> {
-  await page.waitForFunction((m) => performance.getEntriesByName(m).length > 0, MEDIDA_PRIMERA_PAGINA);
-  return page.evaluate((m) => performance.getEntriesByName(m)[0].duration, MEDIDA_PRIMERA_PAGINA);
+export async function firstPageMs(page: Page): Promise<number> {
+  await page.waitForFunction((m) => performance.getEntriesByName(m).length > 0, MEASURE_FIRST_PAGE);
+  return page.evaluate((m) => performance.getEntriesByName(m)[0].duration, MEASURE_FIRST_PAGE);
 }
 
 /** Añade una cifra para el reporte a `.arnes/h0-cifras.jsonl` (una línea por medida). */
-export function anotaCifra(navegador: string, clave: string, valor: unknown): void {
-  mkdirSync(ARNES, { recursive: true });
-  const linea = { fecha: new Date().toISOString(), navegador, clave, valor };
-  appendFileSync(join(ARNES, 'h0-cifras.jsonl'), JSON.stringify(linea) + '\n');
+export function recordFigure(browser: string, key: string, value: unknown): void {
+  mkdirSync(OUT_DIR, { recursive: true });
+  const line = { date: new Date().toISOString(), browser, key, value };
+  appendFileSync(join(OUT_DIR, 'h0-cifras.jsonl'), JSON.stringify(line) + '\n');
 }

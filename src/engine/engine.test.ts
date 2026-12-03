@@ -1,0 +1,114 @@
+import { describe, expect, test } from 'vitest';
+import { Engine, EngineError, type WorkerChannel, type WorkerRequest, type WorkerResponse } from './engine';
+
+/** Worker falso: guarda lo recibido y responde cuando el test lo pide. */
+class FakeWorker implements WorkerChannel {
+  received: WorkerRequest[] = [];
+  terminated = false;
+  onmessage: ((event: MessageEvent<WorkerResponse>) => void) | null = null;
+  onerror: ((event: ErrorEvent) => void) | null = null;
+  postMessage(message: WorkerRequest) {
+    this.received.push(message);
+  }
+  terminate() {
+    this.terminated = true;
+  }
+  respond(response: WorkerResponse) {
+    this.onmessage?.({ data: response } as MessageEvent<WorkerResponse>);
+  }
+  requests() {
+    return this.received.filter((p) => p.type === 'request');
+  }
+}
+
+function setup() {
+  const workers: FakeWorker[] = [];
+  const engine = new Engine(() => {
+    const w = new FakeWorker();
+    workers.push(w);
+    return w;
+  });
+  return { engine, workers };
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+async function codeOf(promise: Promise<unknown>): Promise<string> {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof EngineError) return error.code;
+    throw error;
+  }
+  throw new Error('no rechazó');
+}
+
+describe('engine client', () => {
+  test('waits for PDFium to be ready and matches responses by number', async () => {
+    const { engine, workers } = setup();
+    const sizes = engine.pageSizes(1);
+    await tick();
+    expect(workers[0].requests()).toHaveLength(0); // aún no está listo
+    workers[0].respond({ type: 'ready' });
+    await tick();
+    const [p] = workers[0].requests();
+    expect(p).toMatchObject({ op: 'pageSizes', args: { id: 1 } });
+    workers[0].respond({ type: 'ok', num: p.num, result: [{ width: 10, height: 20 }] });
+    expect(await sizes).toEqual([{ width: 10, height: 20 }]);
+  });
+
+  test('aborting a render rejects it as cancelled and tells the Worker', async () => {
+    const { engine, workers } = setup();
+    workers[0].respond({ type: 'ready' });
+    const controller = new AbortController();
+    const rendering = engine.render(1, 0, 1, controller.signal);
+    await tick();
+    const [p] = workers[0].requests();
+    controller.abort();
+    expect(await codeOf(rendering)).toBe('cancelled');
+    expect(workers[0].received).toContainEqual({ type: 'cancel', num: p.num });
+    // La respuesta tardía se ignora sin romper nada.
+    workers[0].respond({ type: 'ok', num: p.num, result: null });
+    expect(await codeOf(engine.render(1, 0, 1, controller.signal))).toBe('cancelled');
+  });
+
+  test('Worker errors arrive with their code', async () => {
+    const { engine, workers } = setup();
+    workers[0].respond({ type: 'ready' });
+    const opening = engine.open(new Uint8Array([1, 2, 3]));
+    await tick();
+    const [p] = workers[0].requests();
+    workers[0].respond({ type: 'error', num: p.num, error: { code: 'format', message: 'x' } });
+    expect(await codeOf(opening)).toBe('format');
+  });
+
+  test('if the Worker dies, it rejects pending calls, notifies and starts another', async () => {
+    const { engine, workers } = setup();
+    const crashes: string[] = [];
+    engine.onCrash = (e) => crashes.push(e.code);
+    workers[0].respond({ type: 'ready' });
+    const pending = engine.pageSizes(1);
+    await tick();
+    workers[0].respond({ type: 'crashed', error: { code: 'engine_crashed', message: 'abort' } });
+    expect(await codeOf(pending)).toBe('engine_crashed');
+    expect(crashes).toEqual(['engine_crashed']);
+    expect(workers[0].terminated).toBe(true);
+    expect(workers).toHaveLength(2);
+
+    workers[1].respond({ type: 'ready' });
+    const another = engine.pageSizes(2);
+    await tick();
+    const [p] = workers[1].requests();
+    workers[1].respond({ type: 'ok', num: p.num, result: [] });
+    expect(await another).toEqual([]);
+  });
+
+  test('stops restarting if the Worker never becomes ready', async () => {
+    const { engine, workers } = setup();
+    for (let i = 0; i < 10 && i < workers.length; i++) {
+      workers[i].respond({ type: 'crashed', error: { code: 'engine_crashed', message: 'sin wasm' } });
+    }
+    expect(workers).toHaveLength(4); // el original y tres reinicios
+    expect(await codeOf(engine.pageSizes(1))).toBe('engine_crashed');
+  });
+});

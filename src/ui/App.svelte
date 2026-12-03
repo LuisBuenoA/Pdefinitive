@@ -1,147 +1,141 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { ErrorMotor, type IdDocumento, type Motor, type Tamano } from '../motor/motor';
-  import type { FicheroAbierto, Plataforma } from '../plataforma/plataforma';
-  import { i18n, t, type Valores } from './i18n/i18n.svelte';
-  import { MARCA_ABRIR, MARCA_PRIMERA_PAGINA, MEDIDA_PRIMERA_PAGINA } from './marcas';
-  import Visor from './visor/Visor.svelte';
+  import { EngineError, type DocumentId, type Engine, type Size } from '../engine/engine';
+  import type { OpenedFile, Platform } from '../platform/platform';
+  import { i18n, t, type Values } from './i18n/i18n.svelte';
+  import { MARK_FIRST_PAGE, MARK_OPEN, MEASURE_FIRST_PAGE } from './marks';
+  import Viewer from './viewer/Viewer.svelte';
 
   let {
-    plataforma,
-    motor,
-    arnes = false,
-  }: { plataforma: Plataforma; motor: Motor; arnes?: boolean } = $props();
+    platform,
+    engine,
+    harness = false,
+  }: { platform: Platform; engine: Engine; harness?: boolean } = $props();
 
-  interface Abierto {
-    id: IdDocumento;
-    nombre: string;
-    tamanos: Tamano[];
+  interface OpenDoc {
+    id: DocumentId;
+    name: string;
+    sizes: Size[];
   }
 
-  let documento = $state.raw<Abierto | null>(null);
-  let aviso = $state.raw<{ clave: string; valores?: Valores } | null>(null);
-  let abriendo = $state(false);
-  let primeraPintada = false;
+  let doc = $state.raw<OpenDoc | null>(null);
+  let notice = $state.raw<{ key: string; values?: Values } | null>(null);
+  let opening = $state(false);
+  let firstPainted = false;
 
-  const CLAVES_ERROR: Record<string, string> = {
-    formato: 'error.formato',
-    contrasena: 'error.contrasena',
-    seguridad: 'error.seguridad',
-    motor_caido: 'error.motor_caido',
+  const ERROR_KEYS: Record<string, string> = {
+    format: 'error.format',
+    password: 'error.password',
+    security: 'error.security',
+    engine_crashed: 'error.engine_crashed',
   };
 
   $effect(() => {
-    document.documentElement.lang = i18n.idioma;
+    document.documentElement.lang = i18n.locale;
   });
 
   /** Cada apertura invalida las anteriores que sigan en marcha. */
-  let generacion = 0;
+  let generation = 0;
 
-  async function abre(fichero: FicheroAbierto) {
-    const mia = ++generacion;
-    performance.clearMarks(MARCA_ABRIR);
-    performance.clearMarks(MARCA_PRIMERA_PAGINA);
-    performance.clearMeasures(MEDIDA_PRIMERA_PAGINA);
-    performance.mark(MARCA_ABRIR);
-    abriendo = true;
-    aviso = null;
-    primeraPintada = false;
-    const anterior = documento;
-    documento = null;
-    if (anterior) motor.cerrar(anterior.id).catch(() => {});
-    let id: IdDocumento | null = null;
+  async function openFile(file: OpenedFile) {
+    const mine = ++generation;
+    performance.clearMarks(MARK_OPEN);
+    performance.clearMarks(MARK_FIRST_PAGE);
+    performance.clearMeasures(MEASURE_FIRST_PAGE);
+    performance.mark(MARK_OPEN);
+    opening = true;
+    notice = null;
+    firstPainted = false;
+    const previous = doc;
+    doc = null;
+    if (previous) engine.close(previous.id).catch(() => {});
+    let id: DocumentId | null = null;
     try {
-      id = (await motor.abrir(fichero.datos)).id;
-      const tamanos = await motor.tamanos(id);
-      if (mia !== generacion) throw new Error('obsoleta');
-      documento = { id, nombre: fichero.nombre, tamanos };
+      id = (await engine.open(file.data)).id;
+      const sizes = await engine.pageSizes(id);
+      if (mine !== generation) throw new Error('obsoleta');
+      doc = { id, name: file.name, sizes };
     } catch (error) {
-      if (id !== null) motor.cerrar(id).catch(() => {});
-      if (mia !== generacion) return;
-      const codigo = error instanceof ErrorMotor ? error.codigo : 'desconocido';
-      aviso = { clave: CLAVES_ERROR[codigo] ?? 'error.desconocido', valores: { nombre: fichero.nombre } };
+      if (id !== null) engine.close(id).catch(() => {});
+      if (mine !== generation) return;
+      const code = error instanceof EngineError ? error.code : 'unknown';
+      notice = { key: ERROR_KEYS[code] ?? 'error.unknown', values: { name: file.name } };
     } finally {
-      if (mia === generacion) abriendo = false;
+      if (mine === generation) opening = false;
     }
   }
 
-  async function abreDialogo() {
-    let fichero: FicheroAbierto | null;
+  async function openDialog() {
+    let file: OpenedFile | null;
     try {
-      fichero = await plataforma.abrir();
+      file = await platform.open();
     } catch {
-      aviso = { clave: 'error.lectura' };
+      notice = { key: 'error.read' };
       return;
     }
-    if (fichero) await abre(fichero);
+    if (file) await openFile(file);
   }
 
-  function alPintar(indice: number) {
-    if (primeraPintada || indice !== 0) return;
-    primeraPintada = true;
-    performance.mark(MARCA_PRIMERA_PAGINA);
-    performance.measure(MEDIDA_PRIMERA_PAGINA, MARCA_ABRIR, MARCA_PRIMERA_PAGINA);
+  function onPainted(index: number) {
+    if (firstPainted || index !== 0) return;
+    firstPainted = true;
+    performance.mark(MARK_FIRST_PAGE);
+    performance.measure(MEASURE_FIRST_PAGE, MARK_OPEN, MARK_FIRST_PAGE);
   }
 
-  function alPulsar(evento: KeyboardEvent) {
-    if ((evento.ctrlKey || evento.metaKey) && !evento.altKey && evento.key.toLowerCase() === 'o') {
-      evento.preventDefault();
-      void abreDialogo();
+  function onKeyDown(event: KeyboardEvent) {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'o') {
+      event.preventDefault();
+      void openDialog();
     }
   }
 
   onMount(() => {
-    motor.onCaida = () => {
-      generacion++;
-      documento = null;
-      abriendo = false;
-      aviso = { clave: 'error.motor_caido' };
+    engine.onCrash = () => {
+      generation++;
+      doc = null;
+      opening = false;
+      notice = { key: 'error.engine_crashed' };
     };
-    plataforma.ficheroDeArranque().then(
-      (fichero) => fichero && abre(fichero),
-      () => (aviso = { clave: 'error.lectura' }),
+    platform.startupFile().then(
+      (file) => file && openFile(file),
+      () => (notice = { key: 'error.read' }),
     );
-    if (arnes) {
-      // Solo con `?arnes` en la URL (tests de extremo a extremo): la API del motor, el documento
+    if (harness) {
+      // Solo con `?harness` en la URL (tests de extremo a extremo): la API del motor, el documento
       // actual y la plataforma (para guardar en el escritorio por la misma ruta que la app).
-      Object.assign(window, { __arnes: { motor, plataforma, documento: () => documento?.id ?? null } });
+      Object.assign(window, { __harness: { engine, platform, docId: () => doc?.id ?? null } });
     }
   });
 </script>
 
-<svelte:window onkeydown={alPulsar} />
+<svelte:window onkeydown={onKeyDown} />
 
 <div class="app">
-  <header class="barra">
-    <button type="button" onclick={abreDialogo} title={t('barra.abrir_ayuda')} aria-keyshortcuts="Control+O">
-      {t('barra.abrir')}
+  <header class="toolbar">
+    <button type="button" onclick={openDialog} title={t('toolbar.open_hint')} aria-keyshortcuts="Control+O">
+      {t('toolbar.open')}
     </button>
-    {#if documento}
-      <span class="nombre">{documento.nombre}</span>
-    {:else if abriendo}
-      <span class="nombre" aria-live="polite">{t('estado.abriendo')}</span>
+    {#if doc}
+      <span class="name">{doc.name}</span>
+    {:else if opening}
+      <span class="name" aria-live="polite">{t('status.opening')}</span>
     {/if}
   </header>
 
-  {#if aviso}
-    <div class="aviso" role="alert">
-      <span>{t(aviso.clave, aviso.valores)}</span>
-      <button type="button" onclick={() => (aviso = null)} aria-label={t('aviso.cerrar')}>×</button>
+  {#if notice}
+    <div class="notice" role="alert">
+      <span>{t(notice.key, notice.values)}</span>
+      <button type="button" onclick={() => (notice = null)} aria-label={t('notice.dismiss')}>×</button>
     </div>
   {/if}
 
-  {#if documento}
-    {#key documento.id}
-      <Visor
-        {motor}
-        id={documento.id}
-        nombre={documento.nombre}
-        tamanos={documento.tamanos}
-        onpintada={alPintar}
-      />
+  {#if doc}
+    {#key doc.id}
+      <Viewer {engine} id={doc.id} name={doc.name} sizes={doc.sizes} onpainted={onPainted} />
     {/key}
-  {:else if !abriendo}
-    <p class="vacio">{t('vacio.mensaje')}</p>
+  {:else if !opening}
+    <p class="empty">{t('empty.message')}</p>
   {/if}
 </div>
 
@@ -160,7 +154,7 @@
     flex-direction: column;
     height: 100%;
   }
-  .barra {
+  .toolbar {
     display: flex;
     align-items: center;
     gap: 0.75rem;
@@ -169,12 +163,12 @@
     border-bottom: 1px solid #ccc;
     flex-shrink: 0;
   }
-  .nombre {
+  .name {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .aviso {
+  .notice {
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -184,7 +178,7 @@
     color: #7a1010;
     border-bottom: 1px solid #e0b4b4;
   }
-  .vacio {
+  .empty {
     margin: auto;
   }
 </style>

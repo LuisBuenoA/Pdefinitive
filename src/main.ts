@@ -1,23 +1,23 @@
 import { mount } from 'svelte';
-import { Motor } from './motor/motor';
-import type { Plataforma } from './plataforma/plataforma';
-import { creaPlataformaWeb } from './plataforma/web';
+import { Engine } from './engine/engine';
+import type { Platform } from './platform/platform';
+import { createWebPlatform } from './platform/web';
 import App from './ui/App.svelte';
-import { MARCA_MOTOR_LISTO } from './ui/marcas';
+import { MARK_ENGINE_READY } from './ui/marks';
 
-const enTauri = '__TAURI_INTERNALS__' in window;
-const plataforma: Plataforma = enTauri
-  ? (await import('./plataforma/tauri')).creaPlataformaTauri()
-  : creaPlataformaWeb();
+const inTauri = '__TAURI_INTERNALS__' in window;
+const platform: Platform = inTauri
+  ? (await import('./platform/tauri')).createTauriPlatform()
+  : createWebPlatform();
 
 // El motor arranca ya: cuando llegue el primer PDF, PDFium está cargado.
-const motor = new Motor();
-motor.preparado.then(
-  () => performance.mark(MARCA_MOTOR_LISTO),
+const engine = new Engine();
+engine.ready.then(
+  () => performance.mark(MARK_ENGINE_READY),
   () => {},
 );
 
 mount(App, {
   target: document.getElementById('app')!,
-  props: { plataforma, motor, arnes: new URLSearchParams(location.search).has('arnes') },
+  props: { platform, engine, harness: new URLSearchParams(location.search).has('harness') },
 });

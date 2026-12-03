@@ -22,8 +22,8 @@
     "test:rapido": "pnpm lint && pnpm typecheck && pnpm test:unit",
     "test:e2e": "playwright test",
     "test": "node tools/suite.mjs",
-    "licencias": "node tools/licencias.mjs",
-    "fixtures": "node tools/genera-fixtures.mjs"
+    "licencias": "node tools/licenses.mjs",
+    "fixtures": "node tools/generate-fixtures.mjs"
   },
   "dependencies": {
     "@embedpdf/pdfium": "2.15.1",

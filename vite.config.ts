@@ -1,20 +1,20 @@
 /// <reference types="vitest/config" />
 import { defineConfig, type Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
-import { CSP_WEB } from './src/plataforma/csp.ts';
+import { CSP_WEB } from './src/platform/csp.ts';
 
 // La CLI de Tauri define TAURI_ENV_PLATFORM al lanzar `beforeDevCommand` y `beforeBuildCommand`.
-const paraTauri = Boolean(process.env.TAURI_ENV_PLATFORM);
+const forTauri = Boolean(process.env.TAURI_ENV_PLATFORM);
 
 /** En el build web, la CSP va en una etiqueta <meta>. En Tauri la pone el propio Tauri
  *  (tauri.conf.json): una segunda política en <meta> se intersecaría con la suya y
  *  bloquearía el IPC. */
-function cspWeb(): Plugin {
+function webCsp(): Plugin {
   return {
     name: 'pdefinitive-csp-web',
     apply: 'build',
     transformIndexHtml() {
-      if (paraTauri) return [];
+      if (forTauri) return [];
       return [
         {
           tag: 'meta',
@@ -27,7 +27,7 @@ function cspWeb(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [svelte(), cspWeb()],
+  plugins: [svelte(), webCsp()],
   clearScreen: false,
   server: {
     port: 1420,

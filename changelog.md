@@ -1,5 +1,37 @@
 # Changelog
 
+## 2026-12-03 — H0: identificadores de código en inglés (AGENTS.md)
+
+**Hecho.** Solo renombrar: ni la lógica ni el comportamiento cambian.
+- Directorios y ficheros:
+  - `src/motor/` → `src/engine/` (`motor.ts` → `engine.ts`, `nucleo.ts` → `core.ts`, `protocolo.ts` → `protocol.ts`).
+  - `src/plataforma/` → `src/platform/` (`plataforma.ts` → `platform.ts`).
+  - `src/ui/visor/` → `src/ui/viewer/` (`Visor.svelte` → `Viewer.svelte`, `Pagina.svelte` → `Page.svelte`, `disposicion.ts` → `layout.ts`).
+  - `src/ui/marcas.ts` → `marks.ts`; `i18n/catalogos.ts` → `catalogs.ts`.
+  - En `tools/`: `con-plazo.mjs` → `with-timeout.mjs`, `genera-fixtures.mjs` → `generate-fixtures.mjs`, `licencias.mjs` → `licenses.mjs`, `mide-escritorio.mjs` → `measure-desktop.mjs`.
+  - En `tests/e2e/`: `abrir`, `anotar`, `corrupto` y `red` pasan a `open`, `annotate`, `corrupt` y `network`.
+- Tipos, funciones, variables y nombres de tests, también en Rust (`src-tauri/src/lib.rs`).
+- Órdenes de Tauri y cabecera:
+  - `leer_fichero`, `escribir_atomico` y `fichero_de_arranque` pasan a `read_file`, `write_atomic` y `startup_file`.
+  - La cabecera `x-ruta` pasa a ser `x-path`.
+  - Los códigos de error de escritura pasan a `read_only`, `locked`, `permission_denied` y `other`.
+- Códigos de error del motor: `format`, `password`, `security`, `document`, `page`, `operation`, `cancelled`, `engine_crashed` y `unknown`.
+- Atributos y clases del DOM: `data-page`, `data-state="painted"`, `.viewer`.
+- Marcas de `performance`: `pdefinitive:open→first-page`, `pdefinitive:first-page` y `pdefinitive:engine-ready`.
+- Claves i18n (`toolbar.open`, `error.format`…) y sus marcadores (`{name}`, `{number}`). Los textos no cambian.
+- Gancho de pruebas: `?harness` y `window.__harness = { engine, platform, docId }`.
+- Opciones de las herramientas:
+  - `with-timeout.mjs`: `--output`.
+  - `measure-desktop.mjs`: `--mode`, `--phase all|performance|write`, `--dump` y `--output`.
+  - `licenses.mjs`: `--all`.
+- Se mantienen:
+  - los comentarios, los mensajes y los textos de interfaz, en español;
+  - los nombres de los scripts de `package.json` (`test:rapido`, `licencias`, `fixtures`), los pasos de la suite y los ficheros que se generan en `.arnes/`;
+  - los nombres de los fixtures.
+- `AGENTS.md` y `tasks.md`: rutas y nombres actualizados.
+
+**Probado.** `pnpm test:rapido` 34/34. `pnpm test` completo con «escritorio». `cargo test` 4/4. El generador de fixtures renombrado produce los mismos bytes.
+
 ## 2026-12-03 — H0: RNF-03 redactado y medido, ADR-006 aceptada, identifier nuevo (spec 000)
 
 **Hecho.**

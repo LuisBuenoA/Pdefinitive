@@ -3,22 +3,22 @@
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { correConPlazo } from './con-plazo.mjs';
+import { runWithTimeout } from './with-timeout.mjs';
 
-const RAIZ = join(dirname(fileURLToPath(import.meta.url)), '..');
-const PASOS = [
-  { nombre: 'rapida', segundos: 180, orden: ['pnpm', 'test:rapido'] },
-  { nombre: 'build-web', segundos: 180, orden: ['pnpm', 'build'] },
-  { nombre: 'playwright', segundos: 480, orden: ['pnpm', 'exec', 'playwright', 'test'] },
-  { nombre: 'licencias', segundos: 240, orden: ['node', 'tools/licencias.mjs'] },
-  { nombre: 'tauri-build', segundos: 900, orden: ['pnpm', 'tauri', 'build', '--no-bundle'] },
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const STEPS = [
+  { name: 'rapida', seconds: 180, command: ['pnpm', 'test:rapido'] },
+  { name: 'build-web', seconds: 180, command: ['pnpm', 'build'] },
+  { name: 'playwright', seconds: 480, command: ['pnpm', 'exec', 'playwright', 'test'] },
+  { name: 'licencias', seconds: 240, command: ['node', 'tools/licenses.mjs'] },
+  { name: 'tauri-build', seconds: 900, command: ['pnpm', 'tauri', 'build', '--no-bundle'] },
   // CA1–CA3, CA5 y RNF-03 sobre la app de escritorio recién compilada (WebView2, por CDP).
   {
-    nombre: 'escritorio',
-    segundos: 420,
-    orden: ['node', 'tools/mide-escritorio.mjs'],
-    requiere: 'tauri-build',
-    saltaSi: () =>
+    name: 'escritorio',
+    seconds: 420,
+    command: ['node', 'tools/measure-desktop.mjs'],
+    requires: 'tauri-build',
+    skipIf: () =>
       process.platform !== 'win32'
         ? 'solo Windows (WebView2)'
         : process.env.CI
@@ -27,36 +27,36 @@ const PASOS = [
   },
 ];
 
-mkdirSync(join(RAIZ, '.arnes'), { recursive: true });
-const inicio = Date.now();
-const resultados = [];
-for (const paso of PASOS) {
-  const salida = join('.arnes', `suite-${paso.nombre}.log`);
-  const previo = paso.requiere && resultados.find((r) => r.nombre === paso.requiere);
-  const motivo = paso.saltaSi?.() ?? (previo && previo.codigo !== 0 ? `falló ${paso.requiere}` : null);
-  if (motivo) {
-    console.log(`▶ ${paso.nombre}: SALTADO (${motivo})`);
-    resultados.push({ ...paso, saltado: motivo, s: 0, salida: '' });
+mkdirSync(join(ROOT, '.arnes'), { recursive: true });
+const start = Date.now();
+const results = [];
+for (const step of STEPS) {
+  const output = join('.arnes', `suite-${step.name}.log`);
+  const previous = step.requires && results.find((r) => r.name === step.requires);
+  const reason = step.skipIf?.() ?? (previous && previous.code !== 0 ? `falló ${step.requires}` : null);
+  if (reason) {
+    console.log(`▶ ${step.name}: SALTADO (${reason})`);
+    results.push({ ...step, skipped: reason, s: 0, output: '' });
     continue;
   }
   const t0 = Date.now();
-  console.log(`▶ ${paso.nombre} (plazo ${paso.segundos} s) → ${salida}`);
-  const { codigo, agotado } = await correConPlazo({
-    segundos: paso.segundos,
-    orden: paso.orden,
-    salida,
-    cwd: RAIZ,
+  console.log(`▶ ${step.name} (plazo ${step.seconds} s) → ${output}`);
+  const { code, timedOut } = await runWithTimeout({
+    seconds: step.seconds,
+    command: step.command,
+    output,
+    cwd: ROOT,
   });
   const s = Math.round((Date.now() - t0) / 1000);
-  resultados.push({ ...paso, codigo, agotado, s, salida });
-  console.log(`  ${codigo === 0 ? 'OK' : agotado ? 'PLAZO AGOTADO' : `FALLO (${codigo})`} en ${s} s`);
+  results.push({ ...step, code, timedOut, s, output });
+  console.log(`  ${code === 0 ? 'OK' : timedOut ? 'PLAZO AGOTADO' : `FALLO (${code})`} en ${s} s`);
 }
-const total = Math.round((Date.now() - inicio) / 1000);
+const total = Math.round((Date.now() - start) / 1000);
 console.log(`\nResumen (${total} s):`);
-for (const r of resultados) {
-  const estado = r.saltado ? 'SALTO' : r.codigo === 0 ? 'OK   ' : 'FALLO';
-  console.log(`  ${estado} ${r.nombre.padEnd(12)} ${r.s} s  ${r.saltado ?? r.salida}`);
+for (const r of results) {
+  const status = r.skipped ? 'SALTO' : r.code === 0 ? 'OK   ' : 'FALLO';
+  console.log(`  ${status} ${r.name.padEnd(12)} ${r.s} s  ${r.skipped ?? r.output}`);
 }
 // Un paso saltado por plataforma o por la CI no es un fallo; uno saltado porque falló el anterior,
 // ya cuenta como fallo en ese anterior.
-process.exitCode = resultados.every((r) => r.saltado || r.codigo === 0) ? 0 : 1;
+process.exitCode = results.every((r) => r.skipped || r.code === 0) ? 0 : 1;

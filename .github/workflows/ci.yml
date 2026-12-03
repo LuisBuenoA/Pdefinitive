@@ -40,7 +40,7 @@ jobs:
           name: pdefinitive-web
           path: dist
 
-  licencias:
+  licenses:
     name: Licencias (ADR-005)
     runs-on: ubuntu-24.04
     steps:
@@ -52,7 +52,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: rustup show active-toolchain || rustup toolchain install
-      - run: node tools/licencias.mjs
+      - run: node tools/licenses.mjs
 
   tauri:
     name: Tauri (${{ matrix.os }})
@@ -61,11 +61,11 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            binario: pdefinitive.exe
+            binary: pdefinitive.exe
           - os: macos-latest
-            binario: pdefinitive
+            binary: pdefinitive
           - os: ubuntu-24.04
-            binario: pdefinitive
+            binary: pdefinitive
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -90,12 +90,12 @@ jobs:
         shell: bash
         working-directory: src-tauri/target/release
         run: |
-          if command -v sha256sum > /dev/null; then sha256sum "${{ matrix.binario }}" > "${{ matrix.binario }}.sha256"
-          else shasum -a 256 "${{ matrix.binario }}" > "${{ matrix.binario }}.sha256"; fi
-          cat "${{ matrix.binario }}.sha256"
+          if command -v sha256sum > /dev/null; then sha256sum "${{ matrix.binary }}" > "${{ matrix.binary }}.sha256"
+          else shasum -a 256 "${{ matrix.binary }}" > "${{ matrix.binary }}.sha256"; fi
+          cat "${{ matrix.binary }}.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: pdefinitive-${{ runner.os }}
           path: |
-            src-tauri/target/release/${{ matrix.binario }}
-            src-tauri/target/release/${{ matrix.binario }}.sha256
+            src-tauri/target/release/${{ matrix.binary }}
+            src-tauri/target/release/${{ matrix.binary }}.sha256
