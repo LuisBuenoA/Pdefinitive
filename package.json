@@ -22,6 +22,7 @@
     "test:rapido": "pnpm lint && pnpm typecheck && pnpm test:unit",
     "test:e2e": "playwright test",
     "test": "node tools/suite.mjs",
+    "test:memoria": "node tools/measure-desktop.mjs --phase performance --output .arnes/memoria.json",
     "licencias": "node tools/licenses.mjs",
     "fixtures": "node tools/generate-fixtures.mjs"
   },

@@ -1,18 +1,21 @@
 // Pruebas sobre la app de escritorio que corre. Solo Windows (WebView2, por CDP).
 //   node tools/measure-desktop.mjs [--mode release|dev] [--phase all|performance|write]
 //                                  [--pdf RUTA] [--dump] [--output .arnes/h0-desktop-<mode>.json]
-//                                  [--exe RUTA] [--sharpest]
+//                                  [--exe RUTA] [--sharpest] [--scale N] [--window ANCHOxALTO]
 // release: src-tauri/target/release/pdefinitive.exe (antes: `pnpm tauri build --no-bundle`), u otro
 // ejecutable con --exe.
 // dev: `pnpm tauri dev` con el PDF como argumento de la app (solo la fase de rendimiento).
-// Fase de rendimiento, «performance» (CA1, CA2; RNF-03): abre el PDF por argumento («Abrir con»),
-//   con --sharpest lleva la ventana a la pantalla de mayor escala (en cuanto aparece, antes de que
-//   cargue el documento), mide la primera página y recorre el documento entero de ida (hacia abajo) y otra vez de vuelta
-//   (hacia arriba), contando las páginas del DOM. Suma los Private Bytes del árbol de procesos (la
-//   app y sus WebView2): abierto, cada 2 s durante los recorridos y en reposo a 20 s y 60 s del
-//   último desplazamiento. RNF-03 falla si el reposo a 60 s llega a 400 MB, si algún pico llega a
-//   700 MB o si el pico de la vuelta supera al de la ida en más de un 10 %. Sin corpus/ (y sin
-//   --pdf) la fase se salta, como los tests del corpus.
+// Fase de rendimiento, «performance» (`pnpm test:memoria`; CA1, CA2; RNF-03): abre el PDF por
+//   argumento («Abrir con») donde Windows abra la ventana; con --sharpest la lleva a la pantalla de
+//   mayor escala, con --scale fuerza esa escala (devicePixelRatio) en la WebView2 y con --window
+//   redimensiona la ventana (píxeles físicos) en cuanto aparece. Mide la primera
+//   página y recorre el documento entero tres veces: ida (hacia abajo), vuelta e ida, contando las
+//   páginas del DOM y la fluidez de cada recorrido (cuadros, tareas largas y tiempo en las llamadas
+//   de píxeles del lienzo). Suma los Private Bytes del árbol de procesos (la app y sus WebView2):
+//   abierto, cada 2 s durante los recorridos y en reposo a 20 s y 60 s del último desplazamiento.
+//   RNF-03 falla si algún pico llega a 700 MB, si el reposo a 60 s llega a 400 MB o si el pico del
+//   tercer recorrido supera al del segundo en más de un 5 % (la memoria crece al repetir). Sin
+//   corpus/ (y sin --pdf) la fase se salta, como los tests del corpus.
 //   Con --dump, además, qué asignadores de Chromium retienen la memoria.
 // Fase de escritura, «write» (CA3, CA5): abre una copia del fixture en un temporal, la recorre, la
 //   anota y la guarda por la ruta de la app (Platform → IPC → escritura atómica en Rust). Comprueba
@@ -44,6 +47,7 @@ import {
   launch as launchApp,
   placeOnSharpestMonitor,
   processTree,
+  resizeWindow,
   shutdown,
   sleep,
   waitForCdp,
@@ -63,7 +67,13 @@ const MAX_PAGES_IN_DOM = 10;
 // RNF-03 (brief.md).
 const REST_MAX_MB = 400;
 const PEAK_MAX_MB = 700;
-const MAX_SECOND_PASS_GROWTH = 0.1;
+const MAX_THIRD_PASS_GROWTH = 0.05;
+const scale = option('--scale');
+const browserArgs = scale ? [`--force-device-scale-factor=${scale}`] : [];
+// --window ANCHOxALTO: tamaño de la ventana en píxeles físicos. Ajustando al ancho, el mapa de bits de
+// cada página mide en píxeles lo que el ancho de la ventana, sea cual sea la escala: así se llega al
+// tope de la base (p. ej., 1920x1020 con --scale 2: un A4 a 150 %, 4,5 MP).
+const windowSize = option('--window')?.split('x').map(Number);
 // Lo mismo que el CA3 de la web (tests/e2e/annotate.spec.ts): espacio de usuario PDF de la página 1.
 const RECT = { left: 72, bottom: 715, right: 330, top: 770 };
 const YELLOW = { r: 255, g: 220, b: 0, opacity: 0.5 };
@@ -164,7 +174,7 @@ const dataDir = mkdtempSync(join(tmpdir(), 'pdefinitive-data-'));
 
 /** Arranca la app con `file` como argumento, como «Abrir con». */
 function launch(file) {
-  return launchApp({ args: [file], dataDir, mode, exe });
+  return launchApp({ args: [file], dataDir, mode, exe, browserArgs });
 }
 
 async function performancePhase() {
@@ -177,7 +187,11 @@ async function performancePhase() {
   // Con --sharpest, en la pantalla de mayor escala, movida en cuanto aparece la ventana. Por defecto
   // donde la abre Windows (la principal): llevarla a otra pantalla, sobre todo si la mueve otra GPU
   // (portátil con dos), sube el proceso GPU unos 100 MB por sí solo y la medida no sería comparable.
-  const placing = args.includes('--sharpest') ? placeOnSharpestMonitor(app.pid) : Promise.resolve(null);
+  const placing = args.includes('--sharpest')
+    ? placeOnSharpestMonitor(app.pid)
+    : windowSize
+      ? resizeWindow(app.pid, { width: windowSize[0], height: windowSize[1] }).then(() => null)
+      : Promise.resolve(null);
   const result = { pdf };
   let browser;
   try {
@@ -215,8 +229,43 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
     }),
   );
   await sleep(1500);
+  // Tamaño del lienzo de la página visible (con --window, ya redimensionada y repintada).
+  result.canvas = await page.evaluate(() => {
+    const c = document.querySelector('[data-state="painted"] canvas');
+    return c ? { width: c.width, height: c.height, mp: Math.round((c.width * c.height) / 1e4) / 100 } : null;
+  });
 
-  // Muestras de memoria, cada una con su tramo: open, down (ida), up (vuelta) o rest (reposo).
+  // Fluidez: tareas largas del hilo principal y tiempo en las llamadas que mueven píxeles al lienzo
+  // (y entre lienzos), sea cual sea el camino de pintado del build que se mide.
+  await page.evaluate(() => {
+    const f = { longTasks: [], pixelMs: 0, pixelCalls: 0, pixelMaxMs: 0 };
+    window.__fluency = f;
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) f.longTasks.push(e.duration);
+    }).observe({ type: 'longtask' });
+    const wrap = (proto, name) => {
+      const original = proto?.[name];
+      if (!original) return;
+      proto[name] = function (...a) {
+        const t = performance.now();
+        try {
+          return original.apply(this, a);
+        } finally {
+          const d = performance.now() - t;
+          f.pixelMs += d;
+          f.pixelCalls++;
+          f.pixelMaxMs = Math.max(f.pixelMaxMs, d);
+        }
+      };
+    };
+    for (const name of ['drawImage', 'getImageData', 'putImageData']) {
+      wrap(window.CanvasRenderingContext2D?.prototype, name);
+      wrap(window.OffscreenCanvasRenderingContext2D?.prototype, name);
+    }
+    wrap(window.ImageBitmapRenderingContext?.prototype, 'transferFromImageBitmap');
+  });
+
+  // Muestras de memoria, cada una con su tramo: open, pass1, pass2, pass3 o rest (reposo).
   let segment = 'open';
   const samples = [];
   const samplesStart = Date.now();
@@ -233,6 +282,8 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
   const scrollThrough = async (direction) => {
     const t0 = Date.now();
     const pass = await page.evaluate(async (direction) => {
+      const f = window.__fluency;
+      Object.assign(f, { longTasks: [], pixelMs: 0, pixelCalls: 0, pixelMaxMs: 0 });
       let max = document.querySelectorAll('[data-page]').length;
       const observer = new MutationObserver(() => {
         max = Math.max(max, document.querySelectorAll('[data-page]').length);
@@ -264,11 +315,17 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
       observer.disconnect();
       frames.sort((a, b) => a - b);
       return {
+        direction,
         steps,
         max,
         frame_p95_ms: Math.round((frames[Math.floor(frames.length * 0.95)] ?? 0) * 10) / 10,
         frame_max_ms: Math.round(frames.at(-1) ?? 0),
         frames_over_50ms: frames.filter((d) => d > 50).length,
+        long_tasks: f.longTasks.length,
+        long_tasks_ms: Math.round(f.longTasks.reduce((a, b) => a + b, 0)),
+        pixel_calls: f.pixelCalls,
+        pixel_ms: Math.round(f.pixelMs),
+        pixel_max_ms: Math.round(f.pixelMaxMs * 10) / 10,
       };
     }, direction);
     const end = Date.now();
@@ -278,19 +335,22 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
     return { ...pass, edge_page: Number(edge), seconds: (end - t0) / 1000, end };
   };
 
-  segment = 'down';
-  const down = await scrollThrough('down');
-  await sleep(1500);
-  result.memory_after_down = sample();
-  segment = 'up';
-  const up = await scrollThrough('up');
-  await sleep(1500);
-  result.memory_after_up = sample();
-  if (args.includes('--dump')) result.dump_after_up = await memoryDump(browser);
+  // Tres recorridos: ida, vuelta e ida. El tercero repite el sentido del primero con la memoria ya
+  // caliente; si supera al segundo, la memoria crece al repetir.
+  const passes = [];
+  for (const direction of ['down', 'up', 'down']) {
+    const n = passes.length + 1;
+    segment = `pass${n}`;
+    passes.push(await scrollThrough(direction));
+    await sleep(1500);
+    result[`memory_after_pass${n}`] = sample();
+    if (args.includes('--dump')) result[`dump_after_pass${n}`] = await memoryDump(browser);
+  }
 
   // Reposo: medidas a 20 s y a 60 s del último desplazamiento, sin tocar nada.
   segment = 'rest';
-  const waitUntil = (s) => sleep(Math.max(0, up.end + s * 1000 - Date.now()));
+  const lastEnd = passes.at(-1).end;
+  const waitUntil = (s) => sleep(Math.max(0, lastEnd + s * 1000 - Date.now()));
   await waitUntil(20);
   result.memory_rest_20s = sample();
   await waitUntil(60);
@@ -301,32 +361,30 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
     Math.round((performance.memory?.usedJSHeapSize ?? 0) / 1048576),
   );
 
-  const withoutEnd = ({ end: _end, ...rest }) => rest;
-  result.scroll = { down: withoutEnd(down), up: withoutEnd(up) };
+  result.scroll = passes.map(({ end: _end, ...rest }) => rest);
   const peak = (...segments) =>
     samples.filter((m) => segments.includes(m.segment)).reduce((a, b) => (b.mb > a.mb ? b : a));
-  result.memory_peak_down = peak('down');
-  result.memory_peak_up = peak('up');
-  result.memory_peak = peak('open', 'down', 'up', 'rest');
+  result.memory_peak_pass = passes.map((_, i) => peak(`pass${i + 1}`));
+  result.memory_peak = peak('open', 'pass1', 'pass2', 'pass3', 'rest');
   result.curve_s_segment_total_gpu = samples.map((m) => [
     m.s,
     m.segment,
     m.mb,
     m.breakdown['gpu-process'] ?? 0,
   ]);
-  result.ca2_pages_ok = Math.max(down.max, up.max) <= MAX_PAGES_IN_DOM;
-  const growth = result.memory_peak_up.mb / result.memory_peak_down.mb - 1;
+  result.ca2_pages_ok = Math.max(...passes.map((p) => p.max)) <= MAX_PAGES_IN_DOM;
+  const [p1, p2, p3] = result.memory_peak_pass.map((m) => m.mb);
+  const growth = p3 / p2 - 1;
   result.rnf03 = {
     rest_60s_mb: result.memory_rest_60s.mb,
     peak_mb: result.memory_peak.mb,
-    peak_down_mb: result.memory_peak_down.mb,
-    peak_up_mb: result.memory_peak_up.mb,
-    second_pass_growth: Math.round(growth * 1000) / 1000,
+    peak_pass_mb: [p1, p2, p3],
+    third_pass_growth: Math.round(growth * 1000) / 1000,
     rest_ok: result.memory_rest_60s.mb < REST_MAX_MB,
     peak_ok: result.memory_peak.mb < PEAK_MAX_MB,
-    second_pass_ok: growth <= MAX_SECOND_PASS_GROWTH,
+    third_pass_ok: growth <= MAX_THIRD_PASS_GROWTH,
   };
-  result.rnf03_memory_ok = result.rnf03.rest_ok && result.rnf03.peak_ok && result.rnf03.second_pass_ok;
+  result.rnf03_memory_ok = result.rnf03.rest_ok && result.rnf03.peak_ok && result.rnf03.third_pass_ok;
 }
 
 async function writePhase() {
@@ -521,25 +579,40 @@ try {
   rmSync(dataDir, { recursive: true, force: true });
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify(result, null, 2));
-  console.log(JSON.stringify(result, null, 2));
+  console.log(`Detalle: ${output}`);
 }
 const perf = result.performance?.skipped ? null : result.performance;
 if (perf?.rnf03) {
   const r = perf.rnf03;
+  const [p1, p2, p3] = r.peak_pass_mb;
+  const growth = Math.round(r.third_pass_growth * 100);
   console.log(
-    `RNF-03 (MB): abierto ${perf.memory_open.mb} · pico ida ${r.peak_down_mb} · ` +
-      `pico vuelta ${r.peak_up_mb} (${r.second_pass_growth >= 0 ? '+' : ''}` +
-      `${Math.round(r.second_pass_growth * 100)} %) · pico ${r.peak_mb} · ` +
-      `reposo 20 s ${perf.memory_rest_20s.mb} · reposo 60 s ${r.rest_60s_mb}`,
+    `Primera página ${perf.open_to_first_page_ms} ms · devicePixelRatio ${perf.dpr} · vista ${perf.view} · ` +
+      `lienzo ${perf.canvas ? `${perf.canvas.width}×${perf.canvas.height} (${perf.canvas.mp} MP)` : '-'} · ` +
+      `páginas en el DOM ≤ ${Math.max(...perf.scroll.map((p) => p.max))}`,
   );
+  console.log(
+    `RNF-03 (MB): abierto ${perf.memory_open.mb} · picos ${p1} (ida) · ${p2} (vuelta) · ` +
+      `${p3} (ida; ${growth >= 0 ? '+' : ''}${growth} % sobre la vuelta) · ` +
+      `reposo 20 s ${perf.memory_rest_20s.mb} · reposo 60 s ${r.rest_60s_mb} · ` +
+      `GPU en el pico ${perf.memory_peak.breakdown['gpu-process'] ?? '-'}`,
+  );
+  for (const [i, p] of perf.scroll.entries()) {
+    console.log(
+      `Recorrido ${i + 1} (${p.direction === 'down' ? 'ida' : 'vuelta'}, ${p.seconds} s): cuadro p95 ` +
+        `${p.frame_p95_ms} ms, máximo ${p.frame_max_ms} ms, ${p.frames_over_50ms} de más de 50 ms · ` +
+        `${p.long_tasks} tareas largas (${p.long_tasks_ms} ms) · píxeles en el hilo principal ` +
+        `${p.pixel_ms} ms en ${p.pixel_calls} llamadas (máx. ${p.pixel_max_ms} ms)`,
+    );
+  }
 }
 const failures = [
   perf && !perf.ca2_pages_ok && 'CA2 (páginas en el DOM)',
   perf?.rnf03 && !perf.rnf03.rest_ok && `RNF-03 (reposo a 60 s ≥ ${REST_MAX_MB} MB)`,
   perf?.rnf03 && !perf.rnf03.peak_ok && `RNF-03 (pico ≥ ${PEAK_MAX_MB} MB)`,
   perf?.rnf03 &&
-    !perf.rnf03.second_pass_ok &&
-    `RNF-03 (pico de la vuelta > pico de la ida + ${MAX_SECOND_PASS_GROWTH * 100} %)`,
+    !perf.rnf03.third_pass_ok &&
+    `RNF-03 (pico del tercer recorrido > pico del segundo + ${MAX_THIRD_PASS_GROWTH * 100} %)`,
   result.write && !result.write.ca3_ok && 'CA3 (escritura)',
   result.write && !result.write.ca5_ok && 'CA5 (red)',
   result.write && !result.write.data_folder?.ok && 'carpeta de datos (identifier de tauri.conf.json)',

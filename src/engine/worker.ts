@@ -21,6 +21,21 @@ const queue: OpRequest[] = [];
 let core: Core | null = null;
 let busy = false;
 
+// Búferes de píxeles que la interfaz devuelve tras pintarlos (ADR-007). Se reutilizan para la
+// siguiente página del mismo tamaño: sin ellos, cada página deja 4–7 MB al recolector y la memoria del
+// renderizador sube en dientes de sierra al recorrer el PDF de 1.005 páginas (pico de ~580 MB).
+const MAX_SPARE_BUFFERS = 4;
+const spare: ArrayBuffer[] = [];
+function allocate(bytes: number): Uint8ClampedArray<ArrayBuffer> {
+  const i = spare.findIndex((b) => b.byteLength === bytes);
+  return new Uint8ClampedArray(i >= 0 ? spare.splice(i, 1)[0] : new ArrayBuffer(bytes));
+}
+function recycle(buffer: ArrayBuffer): void {
+  if (buffer.byteLength === 0) return; // separado: no sirve
+  spare.push(buffer);
+  if (spare.length > MAX_SPARE_BUFFERS) spare.shift(); // el más antiguo, al recolector
+}
+
 // Un turno por petición: entre una y otra llegan los mensajes de cancelación.
 const tick = new MessageChannel();
 tick.port1.onmessage = () => void serveOne();
@@ -51,14 +66,12 @@ async function execute(c: Core, p: OpRequest): Promise<[unknown, Transferable[]]
       return [c.pageSizes((p.args as Operations['pageSizes'][0]).id), []];
     case 'render': {
       const a = p.args as Operations['render'][0];
-      // Bitmap en memoria normal. Probado en H0: uno nacido en la GPU (OffscreenCanvas y
-      // transferToImageBitmap) dispara la memoria de WebView2 (pico de 1,5 GB) y no la suelta.
-      // createImageBitmap copia los píxeles de un ImageData al llamarla (HTML, «createImageBitmap»),
-      // antes de devolver la promesa: se le pasan directamente los de la memoria del motor.
-      const bitmap = await c.renderInPlace(a.id, a.page, a.scale, (rgba) =>
-        createImageBitmap(new ImageData(rgba.pixels, rgba.width, rgba.height)),
-      );
-      return [bitmap, [bitmap]];
+      // ADR-007: los píxeles salen de la memoria del motor a un ArrayBuffer propio (la única copia),
+      // reutilizado si la interfaz devolvió uno del mismo tamaño, y se transfieren sin copiar. Nada de
+      // ImageBitmap: probado en H0, uno nacido en la GPU dispara la memoria de WebView2, y uno en
+      // memoria normal obliga a dos copias más en el hilo principal para llegar al lienzo.
+      const { width, height, pixels } = c.render(a.id, a.page, a.scale, allocate);
+      return [{ width, height, pixels: pixels.buffer }, [pixels.buffer]];
     }
     case 'createHighlight': {
       const a = p.args as Operations['createHighlight'][0];
@@ -102,6 +115,7 @@ async function serveOne(): Promise<void> {
 
 scope.onmessage = (event: MessageEvent<WorkerRequest>) => {
   const p = event.data;
+  if (p.type === 'recycle') return recycle(p.buffer);
   if (p.type === 'cancel') {
     const i = queue.findIndex((q) => q.num === p.num);
     if (i >= 0) queue.splice(i, 1);

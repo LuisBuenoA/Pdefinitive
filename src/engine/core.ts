@@ -169,15 +169,16 @@ export class Core {
     }
   }
 
-  render(id: DocumentId, page: number, scale: number): RgbaBitmap {
-    return this.renderInPlace(id, page, scale, (rgba) => ({ ...rgba, pixels: rgba.pixels.slice() }));
-  }
-
   /**
-   * Como `render`, pero `use` recibe los píxeles sin copiar, en la memoria del motor: solo valen
-   * durante la llamada. Ahorra una copia de la página entera (4–7 MB) que luego recoge el recolector.
+   * Pinta una página: los píxeles salen de la memoria del motor a un ArrayBuffer propio, que da
+   * `allocate` (el Worker reutiliza los que le devuelve la interfaz, ADR-007).
    */
-  renderInPlace<T>(id: DocumentId, page: number, scale: number, use: (rgba: RgbaBitmap) => T): T {
+  render(
+    id: DocumentId,
+    page: number,
+    scale: number,
+    allocate: (bytes: number) => Uint8ClampedArray<ArrayBuffer> = (bytes) => new Uint8ClampedArray(bytes),
+  ): RgbaBitmap {
     if (!(scale > 0) || !Number.isFinite(scale)) {
       throw new EngineError('operation', `Escala no válida: ${scale}.`);
     }
@@ -207,17 +208,16 @@ export class Core {
         const stride = this.m.FPDFBitmap_GetStride(bmp);
         const heap = this.heap();
         const row = width * 4;
+        const pixels = allocate(row * height);
         if (stride === row) {
-          // La memoria del WASM no es compartida: la vista es de un ArrayBuffer normal.
-          const view = new Uint8ClampedArray(heap.buffer as ArrayBuffer, buffer, row * height);
-          return use({ width, height, pixels: view });
+          pixels.set(heap.subarray(buffer, buffer + row * height));
+        } else {
+          // Filas con relleno: se compactan.
+          for (let y = 0; y < height; y++) {
+            pixels.set(heap.subarray(buffer + y * stride, buffer + y * stride + row), y * row);
+          }
         }
-        // Filas con relleno: se compactan en una copia.
-        const pixels = new Uint8ClampedArray(row * height);
-        for (let y = 0; y < height; y++) {
-          pixels.set(heap.subarray(buffer + y * stride, buffer + y * stride + row), y * row);
-        }
-        return use({ width, height, pixels });
+        return { width, height, pixels };
       } finally {
         this.m.FPDFBitmap_Destroy(bmp);
       }

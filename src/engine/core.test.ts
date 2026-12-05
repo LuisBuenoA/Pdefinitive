@@ -58,18 +58,19 @@ describe('engine core', () => {
     core.close(id);
   });
 
-  test('renderInPlace hands over the same pixels as render, without copying them', () => {
+  test('the pixels own their whole ArrayBuffer, outside engine memory (the Worker transfers it, ADR-007)', () => {
     const { id } = core.open(readFixture('varias-paginas.pdf'));
-    const copy = core.render(id, 1, 0.5);
-    const same = core.renderInPlace(id, 1, 0.5, (rgba) => {
-      expect(rgba.pixels.buffer.byteLength).toBeGreaterThan(rgba.pixels.length); // la memoria del motor
-      return (
-        rgba.width === copy.width &&
-        rgba.height === copy.height &&
-        rgba.pixels.every((v, i) => v === copy.pixels[i])
-      );
+    const { pixels } = core.render(id, 1, 0.5);
+    expect(pixels.byteOffset).toBe(0);
+    expect(pixels.buffer.byteLength).toBe(pixels.length);
+    // Con un búfer dado (uno que la interfaz devolvió), lo rellena en lugar de crear otro.
+    const reused = new Uint8ClampedArray(pixels.length).fill(7);
+    const again = core.render(id, 1, 0.5, (bytes) => {
+      expect(bytes).toBe(reused.length);
+      return reused;
     });
-    expect(same).toBe(true);
+    expect(again.pixels).toBe(reused);
+    expect(again.pixels).toEqual(pixels);
     core.close(id);
   });
 

@@ -14,9 +14,10 @@ export const GAP = 12; // px entre páginas
 export const MAX_SCALE = 1.5; // px CSS por punto PDF (sin zum todavía: llega con F-02)
 export const MAX_PAGES_IN_DOM = 10;
 export const RESERVE_PAGES = 1; // por cada lado de las visibles
-// Tope del mapa de bits de cada página (tasks.md, «Pintado a zum alto»). Por encima, la página se ve
-// ampliada; las teselas nítidas llegan con T-20.
-export const MAX_BASE_PIXELS = 4_000_000;
+// Tope del mapa de bits de cada página (tasks.md, «Pintado a zum alto»). Ajustar al ancho (hasta
+// 150 %) no lo alcanza con devicePixelRatio de hasta 2 en A4 ni en Carta (4,5 MP como mucho). Por
+// encima, la página se ve ampliada; las teselas nítidas llegan con T-20.
+export const MAX_BASE_PIXELS = 8_000_000;
 export const MAX_BASE_SIDE = 4096;
 
 export interface Layout {

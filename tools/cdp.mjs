@@ -1,6 +1,7 @@
 // Arranque de la app de escritorio y acceso por CDP a su WebView2 (solo Windows). Lo comparten la
 // medida (`measure-desktop.mjs`) y las comprobaciones de escritorio (`desktop-checks.mjs`).
 import { execFileSync, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
@@ -118,10 +119,15 @@ export async function waitForCdp(timeoutMs) {
  * Arranca la app con `args` (el PDF, como «Abrir con»). `dataDir` es su carpeta de datos
  * (`PDEFINITIVE_DATA_DIR`): una temporal, para no tocar los recientes ni los ajustes del usuario.
  * `mode` dev usa `pnpm tauri dev`. `exe` permite medir otro build de release (comparaciones A/B).
+ * `browserArgs`, argumentos de más para la WebView2 (p. ej. `--force-device-scale-factor=2`).
  */
-export function launch({ args = [], dataDir, mode = 'release', cdp = true, exe = EXE }) {
+export function launch({ args = [], dataDir, mode = 'release', cdp = true, exe = EXE, browserArgs = [] }) {
+  if (mode === 'release' && !existsSync(exe)) {
+    throw new Error(`No existe ${exe}: compila antes (pnpm tauri build --no-bundle, o pnpm test)`);
+  }
   const env = { ...process.env, PDEFINITIVE_DATA_DIR: dataDir };
-  if (cdp) env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${PORT}`;
+  const extra = [...(cdp ? [`--remote-debugging-port=${PORT}`] : []), ...browserArgs];
+  if (extra.length) env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = extra.join(' ');
   if (mode === 'release') return spawn(exe, args, { env, stdio: 'ignore' });
   const quoted = args.map((a) => `"${a}"`).join(' ');
   return spawn(`pnpm tauri dev -- -- ${quoted}`, { env, cwd: ROOT, shell: true, stdio: 'ignore' });
@@ -151,13 +157,18 @@ public static class PdWin {
   [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr h, int type, out uint x, out uint y);
   [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  // Posición y tamaño en píxeles físicos (sin la virtualización de DPI de PowerShell).
+  public static bool Place(IntPtr h, int x, int y, int cx, int cy) {
+    SetThreadDpiAwarenessContext(new IntPtr(-4));
+    return SetWindowPos(h, IntPtr.Zero, x, y, cx, cy, 0x14);
+  }
   public static string Monitors() {
     SetThreadDpiAwarenessContext(new IntPtr(-4));
     var list = new List<string>();
     EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr h, IntPtr hdc, ref RECT r, IntPtr d) => {
       var i = new MONITORINFO(); i.cbSize = Marshal.SizeOf(i); GetMonitorInfo(h, ref i);
       uint x, y; GetDpiForMonitor(h, 0, out x, out y);
-      list.Add(string.Format("{{\\"left\\":{0},\\"top\\":{1},\\"scale\\":{2}}}", i.rcWork.L, i.rcWork.T, (x / 96.0).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+      list.Add(string.Format("{{\\"left\\":{0},\\"top\\":{1},\\"width\\":{2},\\"height\\":{3},\\"scale\\":{4}}}", i.rcWork.L, i.rcWork.T, i.rcWork.R - i.rcWork.L, i.rcWork.B - i.rcWork.T, (x / 96.0).ToString(System.Globalization.CultureInfo.InvariantCulture)));
       return true; }, IntPtr.Zero);
     return "[" + string.Join(",", list) + "]";
   }
@@ -170,7 +181,7 @@ const powershell = (command) =>
     windowsHide: true,
   }).trim();
 
-/** Pantallas: esquina de su zona de trabajo (píxeles físicos) y escala (devicePixelRatio). */
+/** Pantallas: esquina y tamaño de su zona de trabajo (píxeles físicos) y escala (devicePixelRatio). */
 export function monitors() {
   return JSON.parse(powershell(`${WIN32}\n[PdWin]::Monitors()`));
 }
@@ -183,8 +194,9 @@ export function sharpestMonitor() {
 }
 
 // Espera a que el proceso tenga ventana (hasta 30 s) y la lleva a la pantalla. SWP_NOSIZE |
-// SWP_NOZORDER | SWP_NOACTIVATE: el sistema ajusta el tamaño físico al cambiar de DPI.
-const moveScript = (pid, target) => `${WIN32}
+// SWP_NOZORDER | SWP_NOACTIVATE: el sistema ajusta el tamaño físico al cambiar de DPI. Con `size`
+// ({ width, height } en píxeles físicos), además la redimensiona (sin SWP_NOSIZE).
+const moveScript = (pid, target, size) => `${WIN32}
 $deadline = (Get-Date).AddSeconds(30)
 do {
   $p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue
@@ -193,7 +205,25 @@ do {
   Start-Sleep -Milliseconds 20
 } while ((Get-Date) -lt $deadline)
 if ($h -eq [IntPtr]::Zero) { exit 1 }
-[PdWin]::SetWindowPos($h, [IntPtr]::Zero, ${target.left + 40}, ${target.top + 40}, 0, 0, 0x15) | Out-Null`;
+${
+  size
+    ? `[PdWin]::Place($h, ${target.left}, ${target.top}, ${size.width}, ${size.height}) | Out-Null`
+    : `[PdWin]::SetWindowPos($h, [IntPtr]::Zero, ${target.left + 40}, ${target.top + 40}, 0, 0, 0x15) | Out-Null`
+}`;
+
+/**
+ * Redimensiona la ventana de la app en cuanto aparece, en la esquina de la pantalla principal, a
+ * `width` × `height` píxeles físicos. Se resuelve con true si pudo.
+ */
+export function resizeWindow(pid, size) {
+  const target = monitors()[0];
+  const resizer = spawn(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', moveScript(pid, target, size)],
+    { stdio: 'ignore', windowsHide: true },
+  );
+  return new Promise((r) => resizer.on('exit', (code) => r(code === 0)));
+}
 
 /**
  * Lleva la ventana de la app a la pantalla de mayor escala en cuanto aparece, antes de que cargue el

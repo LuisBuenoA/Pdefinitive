@@ -1,5 +1,6 @@
 # CA6 (spec 000): Tauri en Windows, macOS y Ubuntu; suite rápida y Playwright sobre el build web
-# en Ubuntu; artefactos con su SHA-256 (RNF-06). Los tests del corpus se saltan: corpus/ no está en git.
+# en Ubuntu, en la imagen oficial de Playwright; artefactos con su SHA-256 (RNF-06). Los tests del
+# corpus se saltan: corpus/ no está en git.
 name: CI
 
 on:
@@ -12,9 +13,30 @@ permissions:
   contents: read
 
 jobs:
+  # La versión de @playwright/test que fija package.json, para correr en su imagen oficial.
+  playwright-version:
+    name: Versión de Playwright
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: package.json
+          sparse-checkout-cone-mode: false
+      - id: version
+        run: echo "version=$(jq -r '.devDependencies["@playwright/test"]' package.json)" >> "$GITHUB_OUTPUT"
+
   web:
     name: Suite rápida y Playwright (Ubuntu)
+    needs: playwright-version
     runs-on: ubuntu-24.04
+    # Imagen oficial de Playwright de esa versión: trae los navegadores y sus dependencias de sistema,
+    # y no hay que instalarlos en cada ejecución. Con el usuario del runner (1001), como pide su
+    # documentación (Firefox no arranca como root con otro HOME).
+    container:
+      image: mcr.microsoft.com/playwright:v${{ needs.playwright-version.outputs.version }}-noble
+      options: --user 1001
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -25,7 +47,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:rapido
       - run: pnpm build
-      - run: pnpm exec playwright install --with-deps chromium firefox webkit
       - run: pnpm exec playwright test
         env:
           CI: 'true'

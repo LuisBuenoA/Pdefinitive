@@ -8,7 +8,8 @@ Documentos rectores: `docs/constitucion.md`, `docs/brief.md`, `docs/adr.md`. Lé
 - Web en desarrollo: `pnpm dev`
 - Escritorio en desarrollo: `pnpm tauri dev` (no termina solo; se comprueba que arranca, no por código de salida)
 - Suite rápida, tras cada cambio (< 1 min): `pnpm test:rapido` → lint, `tsc --noEmit`, vitest.
-- Suite completa, al cerrar una funcionalidad (< 10 min): `pnpm test` → la rápida, más build web, Playwright sobre el build web en Chromium y WebKit, comprobación de licencias (ADR-005), `pnpm tauri build --no-bundle` y medida de la app de escritorio (`tools/measure-desktop.mjs`; solo Windows, en la CI se salta).
+- Suite completa, al cerrar una funcionalidad (≤ 8 min en este PC; CA20 pide < 10): `pnpm test` → la rápida, más build web, Playwright sobre el build web en Chromium, Firefox y WebKit, comprobación de licencias (ADR-005), `pnpm tauri build --no-bundle` y comprobaciones de la app de escritorio (`tools/desktop-checks.mjs`, con la fase de escritura de `tools/measure-desktop.mjs`; solo Windows, en la CI se salta).
+- Memoria del escritorio, al cerrar una funcionalidad, después de `pnpm test` (unos 5 min; solo Windows): `pnpm test:memoria` → `tools/measure-desktop.mjs --phase performance` sobre el build de release: primera página y tres recorridos (ida, vuelta e ida) del PDF de 1.005 páginas, con su memoria (RNF-03) y su fluidez.
 - Lint y formato: `pnpm lint`
 
 ## Estructura
@@ -37,7 +38,7 @@ Documentos rectores: `docs/constitucion.md`, `docs/brief.md`, `docs/adr.md`. Lé
 - **Nunca escribas ficheros con heredocs de shell** (`<<EOF` y similares): usa las herramientas de escritura de ficheros. Para cambios repetitivos, un script.
 
 ## Suite completa y procesos largos
-- `pnpm test` completo lo lanza el mantenedor. Claude Code solo lo lanza si se le pide expresamente: `pnpm test *> log`, sin tocar ni ejecutar nada hasta que termine, y entrega el log sin resumir. Nunca por iniciativa propia en mitad de una tarea.
+- `pnpm test` completo y `pnpm test:memoria` los lanza el mantenedor. Claude Code solo los lanza si se le pide expresamente: `pnpm test *> log`, sin tocar ni ejecutar nada hasta que termine, y entrega el log sin resumir. Nunca por iniciativa propia en mitad de una tarea.
 - Las salidas largas van a un fichero en `.arnes\`; se lee solo el resumen o los fallos. Nunca se vuelca entero un log ni un JSON.
 - Los procesos largos se lanzan con plazo (`node tools/with-timeout.mjs SEGUNDOS --output .arnes\<fichero> -- <orden>`), que mata el árbol entero si se agota. Después de parar algo, comprueba que no queda ningún `node.exe`, `pdefinitive.exe` ni WebView2 de la app.
 
@@ -58,6 +59,7 @@ Al terminar una tarea o funcionalidad, o al quedar bloqueado, entrega un único 
 [VERIFICACIÓN AUTOMÁTICA]:
 - pnpm test:rapido: <resultado exacto>
 - pnpm test completo: <"Pendiente: lo lanza el mantenedor", o resultado del log>
+- pnpm test:memoria: <"Pendiente: lo lanza el mantenedor", o resultado>
 - Lint: <resultado exacto>
 - Recorrido E2E: <cuál y resultado, o "No aplica todavía">
 

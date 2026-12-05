@@ -55,18 +55,26 @@ Esta tabla es la fuente única de atajos: la interfaz, el menú y los tests la l
 
 ### Pintado a zum alto
 Se pinta una base de cada página con un tope de resolución y, a zum alto, teselas nítidas solo de la zona visible.
-- **Base:** cada página montada se pinta entera a la escala de pantalla (zum × `devicePixelRatio`), con un tope de 4 MP por página y de 4.096 px de lado. Por debajo del tope (el caso normal, hasta un 150 % más o menos) la base ya es la imagen nítida, como en H0.
+- **Base:** cada página montada se pinta entera a la escala de pantalla (zum × `devicePixelRatio`), con un tope de 8 MP por página y de 4.096 px de lado. La vista por defecto (ajustar al ancho, hasta 150 %) no lo alcanza nunca con `devicePixelRatio` de hasta 2 en A4 ni en Carta: lo más grande es un A4 a 150 % con `devicePixelRatio` 2, 1.786 × 2.526 px (4,5 MP). Ahí la base ya es la imagen nítida, como en H0; las teselas quedan para zum mayor.
   - La maquetación se cuenta en píxeles de dispositivo enteros: cada página cae en píxel entero y su caja mide exactamente el mapa de bits del motor, que el navegador pinta 1:1 (CA4).
   - Si cambia `devicePixelRatio` (otra pantalla, otra escala de Windows, el zum del navegador), las páginas se vuelven a pintar a la nueva escala.
-  - Con `devicePixelRatio` 2 el tope ya actúa a 150 %: un A4 pediría 1.786 × 2.526 px (4,5 MP) y se pinta a 1.682 × 2.378 px, un 6 % menos por lado.
-  - El mapa de bits del motor entra en el lienzo con `putImageData` (lienzo 2D), no con `bitmaprenderer` ni `drawImage`. Con esos dos, Chromium sube cada página por la caché de imágenes de la GPU, que retiene unos 250 MB hasta 30 s después de parar. Al recorrer el PDF de 1.005 páginas con `devicePixelRatio` 1,25, el pico era de 662–664 MB; con `putImageData`, de 413–423 MB (RNF-03). Los píxeles se sacan del `ImageBitmap` con un lienzo de trabajo nuevo por página: con uno compartido, la memoria del renderizador sube en dientes de sierra. En el Worker, `createImageBitmap` recibe los píxeles directamente de la memoria del motor, sin la copia intermedia (pico de 384–392 MB). ADR-002 no cambia: el motor sigue devolviendo un `ImageBitmap`.
+  - Con el tope de 8 MP, un A4 o una Carta se pintan sin recortar hasta unos 4 píxeles por punto (p. ej., 200 % con `devicePixelRatio` 2).
+  - Los píxeles del motor entran en el lienzo con `putImageData` (lienzo 2D), no con `bitmaprenderer` ni `drawImage`. Con esos dos, Chromium sube cada página por la caché de imágenes de la GPU, que retiene unos 250 MB hasta 30 s después de parar. Al recorrer el PDF de 1.005 páginas con `devicePixelRatio` 1,25, el pico era de 662–664 MB; con `putImageData`, de 413–423 MB (RNF-03).
+  - El Worker devuelve los píxeles en un `ArrayBuffer` transferido, la interfaz hace un solo `putImageData` y devuelve el búfer al Worker, que lo reutiliza (ADR-007, con su medida). Dos copias por página en lugar de las cuatro del camino con `ImageBitmap` y lienzo de trabajo: la misma memoria (pico de 363–384 MB) y una décima parte del tiempo del hilo principal moviendo píxeles.
 - **Teselas de detalle:** si la página, a escala de pantalla, pasa del tope:
   - la base se pinta en el tope y se ve ampliada;
   - encima van teselas nítidas de 1.024 × 1.024 px de dispositivo, que cubren solo la parte visible de la página, más media pantalla de margen;
   - se piden al parar el desplazamiento o el zum (unos 150 ms), las obsoletas se cancelan y todas se descartan al cambiar de escala.
-- **Presupuesto:** base de 4 MP como mucho, por cada página montada (≤ 10, y a zum alto solo 1 o 2), más teselas que cubren como mucho dos veces la pantalla. No depende del zum ni del documento (RNF-03).
+- **Presupuesto:** base de 8 MP como mucho, por cada página montada (≤ 10, y a zum alto solo 1 o 2), más teselas que cubren como mucho dos veces la pantalla. No depende del zum ni del documento (RNF-03).
 - **Límites de WebKit:** ningún canvas pasa de 4.096 px de lado ni de 16.777.216 px de área. Es el límite de Safari en iOS, el más estricto de WebKit, y vale también para la fase móvil.
-- **Contrato del motor:** `render` admite una región (un rectángulo en píxeles de dispositivo) y un giro (0, 90, 180 o 270). Es una ampliación compatible: ADR-002 no cambia. En PDFium, `FPDF_RenderPageBitmapWithMatrix` con recorte.
+- **Contrato del motor:** `render` admite una región (un rectángulo en píxeles de dispositivo) y un giro (0, 90, 180 o 270). Es una ampliación compatible del contrato de ADR-002 y ADR-007. En PDFium, `FPDF_RenderPageBitmapWithMatrix` con recorte.
+
+### Suite y medida
+- **`pnpm test`** (≤ 8 min en el PC del mantenedor; CA20 pide < 10): la rápida, build web, Playwright, licencias, build de Tauri y, en Windows, el paso «escritorio»: la fase de escritura de `measure-desktop.mjs` (guardar, red, carpeta de datos) y `desktop-checks.mjs`.
+- **`pnpm test:memoria`** (solo Windows, al cerrar cada tramo, después de la suite): la fase de rendimiento de `measure-desktop.mjs` sobre el build de release. Primera página y tres recorridos del PDF de 1.005 páginas: ida, vuelta e ida. Falla si algún pico llega a 700 MB, si el reposo a 60 s llega a 400 MB o si el pico del tercer recorrido supera al del segundo en más de un 5 % (RNF-03: la memoria no crece al repetir). Anota además la fluidez de cada recorrido: cuadros (p95, máximo, de más de 50 ms), tareas largas y tiempo de las llamadas de píxeles en el hilo principal.
+- **Reparto en Playwright:** cada criterio se ejerce al menos una vez en Chromium, Firefox y WebKit.
+  - CA4: `devicePixelRatio` 1,5 en los tres; 1 y 2, solo en Chromium.
+  - CA2 de H0: el recorrido entero del PDF de 1.005 páginas, solo en Chromium (y en WebView2, con `pnpm test:memoria`); en Firefox y WebKit, las primeras 200 páginas.
 
 ### Búsqueda sin acentos (en el Worker)
 1. **Texto de cada página:** se extrae con `FPDFText_LoadPage`, `FPDFText_CountChars` y `FPDFText_GetUnicode`.
@@ -147,14 +155,14 @@ D-03 sigue en pie: el gancho no puede llegar al binario que se publique (antes d
 ## Tramo 1 — Abrir, pestañas y recientes (F-01, F-06, F-07, D-01, P7)
 
 **T-01 · Firefox en Playwright (P6).** Criterios: «Cómo se comprueban», CA20.
-- Qué: proyecto `firefox` en `playwright.config.ts`, e instalación de Firefox en la CI (`playwright install --with-deps chromium firefox webkit`) y en local. Se mide cuánto alarga la suite.
+- Qué: proyecto `firefox` en `playwright.config.ts`, e instalación de Firefox en local. En la CI, Playwright corre en su imagen oficial, que ya trae los tres navegadores. Se mide cuánto alarga la suite.
 - Test primero: los e2e de H0 en el proyecto `firefox`.
 
 **T-02 · Comprobaciones de escritorio por CDP.** Criterios: base de CA2, CA12, CA17, CA18, CA21 y CA22.
 - Qué:
   - el arranque de la app y el cliente CDP de `tools/measure-desktop.mjs` pasan a `tools/cdp.mjs`;
   - `tools/desktop-checks.mjs` ejecuta comprobaciones con nombre, una por criterio;
-  - entra en el paso «escritorio» de la suite, detrás de la medida (solo Windows; en la CI se salta).
+  - entra en el paso «escritorio» de la suite, detrás de la fase de escritura de la medida (solo Windows; en la CI se salta). La medida de memoria va aparte, en `pnpm test:memoria` (ver «Suite y medida»).
 - Test primero: la medida de la suite sigue pasando tras sacar el código, y una comprobación de humo (abrir por argumento) pasa.
 
 **T-03 · Fixtures del tramo 1.** Criterios: CA3, CA12.

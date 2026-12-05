@@ -1,7 +1,9 @@
 // Comprobaciones de la app de escritorio por CDP (spec 001, T-02). Solo Windows (WebView2).
-//   node tools/desktop-checks.mjs [--measure] [--output .arnes/h1-desktop-checks.json]
-// Sobre el build de release (antes: `pnpm tauri build --no-bundle`). Con --measure, primero corre
-// `measure-desktop.mjs` (paso «escritorio» de la suite) y falla si falla cualquiera de los dos.
+//   node tools/desktop-checks.mjs [--write] [--output .arnes/h1-desktop-checks.json]
+// Sobre el build de release (antes: `pnpm tauri build --no-bundle`). Con --write, primero corre la
+// fase de escritura de `measure-desktop.mjs` (H0: guardar, red y carpeta de datos), como en el paso
+// «escritorio» de la suite, y falla si falla cualquiera de las dos. La medida de memoria va aparte:
+// `pnpm test:memoria`.
 // Una comprobación por criterio, en un único recorrido que comparte carpeta de trabajo y carpeta de
 // datos de la app (`PDEFINITIVE_DATA_DIR`, temporales; nunca la del usuario):
 //   argumento (CA2)        `pdefinitive.exe uno.pdf` abre uno.pdf
@@ -437,9 +439,11 @@ async function checks() {
 if (process.platform !== 'win32') throw new Error('desktop-checks solo funciona en Windows (WebView2)');
 const t0 = Date.now();
 let measureCode = null;
-if (args.includes('--measure')) {
+if (args.includes('--write')) {
   measureCode = await new Promise((r) =>
-    spawn(process.execPath, [join(ROOT, 'tools', 'measure-desktop.mjs')], { stdio: 'inherit' }).on('exit', r),
+    spawn(process.execPath, [join(ROOT, 'tools', 'measure-desktop.mjs'), '--phase', 'write'], {
+      stdio: 'inherit',
+    }).on('exit', r),
   );
 }
 const before = appProcesses();

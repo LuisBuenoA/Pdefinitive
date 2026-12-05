@@ -11,6 +11,7 @@
 | ADR-004 | Datos propios de la aplicación | PROPUESTA |
 | ADR-005 | Licencias admitidas | ACEPTADA |
 | ADR-006 | Unicode-3.0 admitida en las dependencias | ACEPTADA |
+| ADR-007 | Píxeles de una página: `ArrayBuffer` transferido (sustituye un punto de ADR-002) | PROPUESTA |
 
 ---
 
@@ -34,7 +35,7 @@
 - **Decisión:** **PDFium compilado a WASM**, tal como lo publica `@embedpdf/pdfium` (MIT; PDFium, Apache-2.0). Solo ese paquete: ni el visor ni los complementos de EmbedPDF. El `.wasm` se sirve desde la propia app, nunca desde un CDN.
 - **El motor corre en un Web Worker.** Contrato:
   - Todo es asíncrono y por identificador de documento; varios documentos abiertos a la vez (pestañas).
-  - Pintar una página devuelve un `ImageBitmap` transferido (sin copia) a una escala dada; las peticiones obsoletas se cancelan.
+  - Pintar una página devuelve un `ImageBitmap` transferido (sin copia) a una escala dada; las peticiones obsoletas se cancelan. *Punto sustituido por ADR-007.*
   - Operaciones: abrir (con contraseña), metadatos, índice, texto y posiciones de caracteres, buscar, enlaces, anotaciones (leer, crear, editar, borrar), formularios, páginas (girar, mover, borrar, importar), aplanar, guardar (incremental o completo) a un `Uint8Array`.
   - Un fallo de PDFium cierra solo ese documento con un error; el Worker se reinicia si muere.
 - **Descartado:**
@@ -77,3 +78,29 @@
 - **Comprobación:** el script de licencias la admite citando esta ADR. Evalúa la expresión SPDX completa: en `A AND B` tienen que estar admitidas las dos; en `A OR B` basta con una.
 - **Descartado:** fijar `idna_adapter` a una versión sin ICU4X. Quitaría 18 de los 19 crates, pero no `unicode-ident`, que llega por `proc-macro2` y está en casi todo el ecosistema Rust. Además, desviaría la resolución de dependencias de la de Tauri.
 - **Consecuencia:** el aviso de Unicode-3.0 entra en los avisos de terceros que acompañan a la app. Es deuda de H5, junto con los avisos de las bibliotecas que lleva el binario de PDFium.
+
+## ADR-007 — Píxeles de una página: `ArrayBuffer` transferido
+- **Estado:** PROPUESTA. Sustituye solo este punto de ADR-002: «Pintar una página devuelve un `ImageBitmap` transferido (sin copia) a una escala dada». El resto de ADR-002 no cambia, tampoco la cancelación de las peticiones obsoletas.
+- **Contexto:**
+  - La interfaz pinta cada página en un lienzo 2D con `putImageData` (spec 001, `tasks.md`, «Pintado a zum alto»). Con `bitmaprenderer` o `drawImage`, Chromium sube cada página por la caché de imágenes de la GPU, que retiene unos 250 MB (RNF-03).
+  - Con un `ImageBitmap`, `putImageData` necesita antes sus píxeles: un lienzo de trabajo, `drawImage` y `getImageData`. Son cuatro copias de cada página: una en el Worker (de la memoria del motor al `ImageBitmap`) y tres en el hilo principal (`drawImage`, `getImageData` y `putImageData`).
+- **Decisión:**
+  - Pintar una página devuelve `{ width, height, pixels }` a una escala dada: RGBA, `width × height × 4` bytes, en un `ArrayBuffer` que el Worker transfiere (sin copia). Las peticiones obsoletas se cancelan.
+  - La interfaz lo pinta con un solo `putImageData` y devuelve el búfer al Worker, también transferido (`Engine.recycle`). Lo mismo con los píxeles de un pintado que llega ya cancelado.
+  - El Worker reutiliza los búferes devueltos para la siguiente página del mismo tamaño, y guarda como mucho 4.
+  - Quedan dos copias por página: de la memoria del motor al búfer, en el Worker, y `putImageData`, en el hilo principal.
+- **Medida:** app de release en WebView2, `devicePixelRatio` 1,25, PDF de 1.005 páginas, `measure-desktop.mjs --phase performance` (tres recorridos: ida, vuelta e ida). Tres pasadas del camino anterior y dos de cada alternativa; cada cifra va de la mejor a la peor pasada.
+
+  | Camino | Copias por página | Pico (MB) | Reposo a 60 s (MB) | Cuadros de más de 50 ms | Cuadro máximo (ms) | Tareas largas | Llamadas de píxeles en el hilo principal |
+  |---|---|---|---|---|---|---|---|
+  | `ImageBitmap` y lienzo de trabajo (anterior) | 4 (3 en el hilo principal) | 367–377 | 270–275 | 0 | 33–50 | 0–1 (53 ms) | 44–48 s |
+  | `ArrayBuffer` sin devolver | 2 (1) | 580–589 | 277–281 | 23–40 | 100 | 4–5 (277–366 ms) | 4,5–4,9 s |
+  | `ArrayBuffer` devuelto al Worker (esta ADR) | 2 (1) | 363–384 | 281–286 | 0 | 20 | 0 | 4,5–4,9 s |
+
+- **Por qué se devuelve el búfer:** sin devolverlo, cada página deja 4–7 MB al recolector del hilo principal. El pico sube unos 200 MB, todos en el renderizador (el proceso GPU no cambia), y las recolecciones dan cuadros de 100 ms.
+- **Descartado:**
+  - *`ImageBitmap` y lienzo de trabajo* (lo anterior): la misma memoria, pero diez veces más tiempo del hilo principal moviendo píxeles y el doble de copias.
+  - *`ArrayBuffer` sin devolver:* más memoria y cuadros largos (tabla).
+  - *`ImageBitmap` pintado con `bitmaprenderer` o `drawImage`:* la caché de imágenes de la GPU (contexto).
+- **Consecuencias:** el resultado de `render` cambia de tipo (`RenderedPage` en lugar de `ImageBitmap`) y el contrato suma `recycle`. Quien pinta una página devuelve sus píxeles; si no lo hace, nada falla, pero vuelve la basura. Las teselas de detalle (T-20) usan el mismo camino.
+- **Se confirma** sobre la app que corre: `pnpm test:memoria` (RNF-03 y fluidez) y CA4 (contenido idéntico al render del motor).

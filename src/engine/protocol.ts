@@ -22,6 +22,16 @@ export function bitmapSize(size: Size, scale: number): Size {
   };
 }
 
+/**
+ * Página pintada (ADR-007): RGBA, `width * height * 4` bytes, en un ArrayBuffer que el Worker
+ * transfiere sin copia. Una vez pintado, la interfaz lo devuelve con `Engine.recycle`.
+ */
+export interface RenderedPage {
+  width: number;
+  height: number;
+  pixels: ArrayBuffer;
+}
+
 /** Rectángulo en el espacio de usuario PDF de la página: puntos, origen abajo a la izquierda. */
 export interface Rect {
   left: number;
@@ -77,7 +87,7 @@ export interface Operations {
   open: [{ data: ArrayBuffer; password?: string }, OpenDocument];
   fileId: [{ id: DocumentId }, string | null];
   pageSizes: [{ id: DocumentId }, Size[]];
-  render: [{ id: DocumentId; page: number; scale: number }, ImageBitmap];
+  render: [{ id: DocumentId; page: number; scale: number }, RenderedPage];
   createHighlight: [{ id: DocumentId; page: number; rects: Rect[]; color: Color }, void];
   annotations: [{ id: DocumentId; page: number }, Annotation[]];
   save: [{ id: DocumentId; incremental: boolean }, ArrayBuffer];
@@ -88,7 +98,9 @@ export type OperationName = keyof Operations;
 
 export type WorkerRequest =
   | { type: 'request'; num: number; op: OperationName; args: Operations[OperationName][0] }
-  | { type: 'cancel'; num: number };
+  | { type: 'cancel'; num: number }
+  // Píxeles de una página ya pintada, de vuelta al Worker para reutilizarlos (ADR-007).
+  | { type: 'recycle'; buffer: ArrayBuffer };
 
 export type WorkerResponse =
   | { type: 'ready' }

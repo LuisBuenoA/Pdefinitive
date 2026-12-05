@@ -11,6 +11,7 @@ import {
   type OperationName,
   type Operations,
   type Rect,
+  type RenderedPage,
   type SerializedError,
   type Size,
   type WorkerRequest,
@@ -101,8 +102,9 @@ export class Engine {
   private deliver(num: number, action: (p: Pending) => void, result?: unknown): void {
     const pending = this.pending.get(num);
     if (!pending) {
-      // Respuesta a una petición cancelada que ya estaba en marcha: se libera lo que traiga.
-      if (typeof ImageBitmap !== 'undefined' && result instanceof ImageBitmap) result.close();
+      // Respuesta a una petición cancelada que ya estaba en marcha: si trae píxeles, vuelven al Worker.
+      const pixels = (result as Partial<RenderedPage> | undefined)?.pixels;
+      if (pixels instanceof ArrayBuffer) this.recycle(pixels);
       return;
     }
     this.pending.delete(num);
@@ -169,9 +171,20 @@ export class Engine {
     return this.call('pageSizes', { id });
   }
 
-  /** Pinta una página (índice desde 0) a `scale` píxeles por punto. Abortar `signal` la descarta. */
-  render(id: DocumentId, page: number, scale: number, signal?: AbortSignal): Promise<ImageBitmap> {
+  /**
+   * Pinta una página (índice desde 0) a `scale` píxeles por punto. Abortar `signal` la descarta.
+   * Una vez copiados al lienzo, los píxeles se devuelven con `recycle`.
+   */
+  render(id: DocumentId, page: number, scale: number, signal?: AbortSignal): Promise<RenderedPage> {
     return this.call('render', { id, page, scale }, { signal });
+  }
+
+  /**
+   * Devuelve al Worker, sin copia, los píxeles de una página ya pintada para que los reutilice
+   * (ADR-007). El búfer queda separado: no se puede volver a leer.
+   */
+  recycle(pixels: ArrayBuffer): void {
+    if (pixels.byteLength > 0) this.worker.postMessage({ type: 'recycle', buffer: pixels }, [pixels]);
   }
 
   createHighlight(id: DocumentId, page: number, rects: Rect[], color: Color): Promise<void> {

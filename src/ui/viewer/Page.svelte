@@ -1,25 +1,5 @@
-<script lang="ts" module>
-  /**
-   * Píxeles de un ImageBitmap, por un lienzo de trabajo en memoria normal. Uno nuevo por página: con
-   * uno compartido, la memoria del renderizador subía en dientes de sierra al recorrer el PDF de
-   * 1.005 páginas (pico total de 654 MB); así se queda plana (413–423 MB, medido en WebView2).
-   */
-  function pixelsOf(bitmap: ImageBitmap): ImageData | null {
-    const { width, height } = bitmap;
-    const scratch =
-      typeof OffscreenCanvas === 'function'
-        ? new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true })
-        : Object.assign(document.createElement('canvas'), { width, height }).getContext('2d', {
-            willReadFrequently: true,
-          });
-    if (!scratch) return null;
-    scratch.drawImage(bitmap, 0, 0);
-    return scratch.getImageData(0, 0, width, height);
-  }
-</script>
-
 <script lang="ts">
-  import { EngineError, type DocumentId, type Engine } from '../../engine/engine';
+  import { EngineError, type DocumentId, type Engine, type RenderedPage } from '../../engine/engine';
   import { t } from '../i18n/i18n.svelte';
 
   let {
@@ -49,19 +29,20 @@
   let canvasEl: HTMLCanvasElement | undefined;
   let status = $state<'pending' | 'painted' | 'error'>('pending');
 
-  function draw(canvas: HTMLCanvasElement, bitmap: ImageBitmap) {
+  function draw(canvas: HTMLCanvasElement, page: RenderedPage) {
     // El lienzo mide lo que el mapa de bits: con la caja de layout.ts, CSS × devicePixelRatio, y el
     // navegador lo pinta 1:1.
-    canvas.width = bitmap.width;
-    canvas.height = bitmap.height;
-    // Los píxeles entran con putImageData, que los sube directamente al lienzo. Con `bitmaprenderer`
-    // o drawImage, Chromium sube cada página por la caché de imágenes de la GPU (unos 250 MB que no
-    // suelta hasta 30 s después de parar): al recorrer el PDF de 1.005 páginas con devicePixelRatio
-    // 1,25, pico de 662–664 MB frente a 413–423 MB así (RNF-03).
-    const pixels = pixelsOf(bitmap);
-    if (pixels) canvas.getContext('2d')?.putImageData(pixels, 0, 0);
-    else canvas.getContext('2d')?.drawImage(bitmap, 0, 0);
-    bitmap.close();
+    canvas.width = page.width;
+    canvas.height = page.height;
+    // Un solo paso (ADR-007): los píxeles del Worker, sin copiar, entran con putImageData, que los
+    // sube directamente al lienzo. Con `bitmaprenderer` o drawImage, Chromium sube cada página por
+    // la caché de imágenes de la GPU (unos 250 MB que no suelta hasta 30 s después de parar): al
+    // recorrer el PDF de 1.005 páginas con devicePixelRatio 1,25, pico de 662–664 MB frente a unos
+    // 400 MB así (RNF-03).
+    const pixels = new ImageData(new Uint8ClampedArray(page.pixels), page.width, page.height);
+    canvas.getContext('2d')?.putImageData(pixels, 0, 0);
+    // putImageData ya los ha copiado: el búfer vuelve al Worker para la página siguiente.
+    engine.recycle(page.pixels);
   }
 
   /** Suelta ya los píxeles del lienzo, sin esperar al recolector: lienzo a 0×0. */
@@ -77,10 +58,10 @@
     if (!canvas) return;
     const controller = new AbortController();
     engine.render(id, index, scale, controller.signal).then(
-      (bitmap) => {
-        // Llegó tarde (página desmontada o pintado cancelado): se cierra, nada lo retiene.
-        if (controller.signal.aborted) return bitmap.close();
-        draw(canvas, bitmap);
+      (rendered) => {
+        // Llegó tarde (página desmontada o pintado cancelado): los píxeles vuelven al Worker.
+        if (controller.signal.aborted) return engine.recycle(rendered.pixels);
+        draw(canvas, rendered);
         status = 'painted';
         onpainted?.(index);
       },

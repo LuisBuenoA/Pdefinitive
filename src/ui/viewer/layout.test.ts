@@ -48,14 +48,29 @@ describe('device pixels (CA4)', () => {
     }
   });
 
-  test('the base bitmap is capped at 4 MP and 4,096 px per side (T-20); the box still follows the zoom', () => {
-    // Carta a 150 % con devicePixelRatio 2: 1.836 × 2.376 px = 4,36 MP sin tope.
-    const l = computeLayout([letter], 4000, 2);
+  test('fit to width (up to 150 %) never reaches the cap with devicePixelRatio up to 2, in A4 and Letter', () => {
+    const landscape = { width: a4.height, height: a4.width };
+    for (const dpr of [1, 1.25, 1.5, 2]) {
+      for (const size of [letter, a4, landscape]) {
+        const l = computeLayout([size], 4000, dpr); // ancho de sobra: ajustar al ancho da 150 %
+        expect(l.scale).toBe(MAX_SCALE);
+        expect(l.renderScales[0]).toBe(MAX_SCALE * dpr);
+      }
+    }
+    // Lo más grande: A4 a 150 % con devicePixelRatio 2, 1.786 × 2.526 px (4,5 MP).
+    const b = bitmapSize(a4, computeLayout([a4], 4000, 2).renderScales[0]);
+    expect(b).toEqual({ width: 1786, height: 2526 });
+  });
+
+  test('the base bitmap is capped at 8 MP and 4,096 px per side (T-20); the box still follows the zoom', () => {
+    // Carta a 150 % con devicePixelRatio 4: 3.672 × 4.752 px (17,4 MP) sin tope.
+    const l = computeLayout([letter], 4000, 4);
     expect(l.scale).toBe(MAX_SCALE);
-    expect(Math.round(l.widths[0] * 2)).toBe(1836);
+    expect(Math.round(l.widths[0] * 4)).toBe(3672);
     const b = bitmapSize(letter, l.renderScales[0]);
     expect(b.width * b.height).toBeLessThanOrEqual(MAX_BASE_PIXELS);
-    expect(l.renderScales[0]).toBeGreaterThan(2.85); // justo en el tope: √(4 MP / (612 × 792)) ≈ 2,87
+    expect(Math.max(b.width, b.height)).toBeLessThanOrEqual(MAX_BASE_SIDE);
+    expect(l.renderScales[0]).toBeGreaterThan(4); // justo en el tope: √(8 MP / (612 × 792)) ≈ 4,06
     // Una tira muy alta: manda el lado.
     const strip = { width: 200, height: 5000 };
     const s = computeLayout([strip], 4000, 1).renderScales[0];

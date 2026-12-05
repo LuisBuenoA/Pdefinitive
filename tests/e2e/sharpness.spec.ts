@@ -8,7 +8,7 @@ import { computeLayout } from '../../src/ui/viewer/layout';
 import { expect, fixtureCopy, openPainted, test, type HarnessWindow } from './base';
 
 // Con 800 px de ancho, ajustar al ancho deja el A4 del fixture en ~129 %: por debajo del tope de la
-// base (4 MP) también con devicePixelRatio 2.
+// base (8 MP) también con devicePixelRatio 2.
 const VIEWPORT = { width: 800, height: 700 };
 
 interface Shown {
@@ -79,8 +79,7 @@ async function compareWithEngine(page: Page, s: Shown, scale: number, screen = t
       };
       const ref = await h.engine.render(h.docId()!, 0, scale);
       const engine = { width: ref.width, height: ref.height };
-      const expected = pixels(ref, ref.width, ref.height);
-      ref.close();
+      const expected = new Uint8ClampedArray(ref.pixels);
       const canvas = document.querySelector<HTMLCanvasElement>('[data-page="1"] canvas')!;
       const content = pixels(canvas, canvas.width, canvas.height);
       let canvasDiff = canvas.width === engine.width && canvas.height === engine.height ? 0 : Infinity;
@@ -94,6 +93,8 @@ async function compareWithEngine(page: Page, s: Shown, scale: number, screen = t
         premultiplyAlpha: 'none',
       });
       const screen = pixels(shot, shot.width, shot.height);
+      const { width: shotWidth, height: shotHeight } = shot;
+      shot.close(); // tras cerrarlo, width y height valen 0
       let screenDiff = Infinity;
       for (const [dx, dy] of [
         [0, 0],
@@ -107,11 +108,11 @@ async function compareWithEngine(page: Page, s: Shown, scale: number, screen = t
         [-1, 1],
       ]) {
         let diff = 0;
-        for (let yy = 0; yy < shot.height && diff < screenDiff; yy++) {
+        for (let yy = 0; yy < shotHeight && diff < screenDiff; yy++) {
           const ry = yy + origin.y + dy;
-          for (let xx = 0; xx < shot.width; xx++) {
+          for (let xx = 0; xx < shotWidth; xx++) {
             const rx = xx + origin.x + dx;
-            const i = (yy * shot.width + xx) * 4;
+            const i = (yy * shotWidth + xx) * 4;
             const j = (ry * engine.width + rx) * 4;
             if (
               screen[i] !== expected[j] ||
@@ -125,7 +126,7 @@ async function compareWithEngine(page: Page, s: Shown, scale: number, screen = t
         screenDiff = Math.min(screenDiff, diff);
         if (screenDiff === 0) break;
       }
-      return { canvasDiff, screenDiff, shotWidth: shot.width };
+      return { canvasDiff, screenDiff, shotWidth };
     },
     { scale, png, origin },
   );
@@ -140,6 +141,9 @@ for (const dpr of [1, 1.5, 2]) {
       tmp,
       browserName,
     }) => {
+      // 1,5 (fraccionario) en los tres navegadores; 1 y 2, que no ejercen nada propio de cada motor,
+      // solo en Chromium (CA20: tiempo de la suite).
+      test.skip(dpr !== 1.5 && browserName !== 'chromium', 'devicePixelRatio 1 y 2: solo en Chromium');
       await page.goto('/?harness');
       await openPainted(page, fixtureCopy(tmp, 'varias-paginas.pdf'));
       const s = await shown(page);

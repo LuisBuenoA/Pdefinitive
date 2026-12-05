@@ -72,6 +72,35 @@ describe('engine client', () => {
     expect(await codeOf(engine.render(1, 0, 1, controller.signal))).toBe('cancelled');
   });
 
+  test('painted pixels go back to the Worker without copying, also those of a late render (ADR-007)', async () => {
+    const { engine, workers } = setup();
+    const transfers: Transferable[][] = [];
+    const post = workers[0].postMessage.bind(workers[0]);
+    workers[0].postMessage = (message, transfer = []) => {
+      transfers.push(transfer);
+      post(message);
+    };
+    workers[0].respond({ type: 'ready' });
+    const pixels = new ArrayBuffer(16);
+    engine.recycle(pixels);
+    expect(workers[0].received.at(-1)).toEqual({ type: 'recycle', buffer: pixels });
+    expect(transfers.at(-1)).toEqual([pixels]);
+    // Un búfer ya separado (byteLength 0) no se envía.
+    const count = workers[0].received.length;
+    engine.recycle(new ArrayBuffer(0));
+    expect(workers[0].received).toHaveLength(count);
+    // La respuesta tardía de un pintado cancelado devuelve sus píxeles.
+    const controller = new AbortController();
+    const rendering = engine.render(1, 0, 1, controller.signal);
+    await tick();
+    const [p] = workers[0].requests();
+    controller.abort();
+    await codeOf(rendering);
+    const late = new ArrayBuffer(8);
+    workers[0].respond({ type: 'ok', num: p.num, result: { width: 1, height: 2, pixels: late } });
+    expect(workers[0].received.at(-1)).toEqual({ type: 'recycle', buffer: late });
+  });
+
   test('Worker errors arrive with their code', async () => {
     const { engine, workers } = setup();
     workers[0].respond({ type: 'ready' });

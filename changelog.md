@@ -1,5 +1,28 @@
 # Changelog
 
+## 2026-12-04 — H1, tramo 1: correcciones (camino de los píxeles, tope, medida de memoria, CA20)
+
+**Hecho.**
+- Camino de los píxeles (RNF-02, ADR-007, PROPUESTA): el Worker devuelve los píxeles en un `ArrayBuffer` transferido, la interfaz hace un solo `putImageData` y devuelve el búfer al Worker, que lo reutiliza. Dos copias por página en lugar de cuatro; ya no hay `ImageBitmap` en la app. ADR-002 lleva la nota «punto sustituido por ADR-007».
+- Tope de la base (CA4, `tasks.md`): 8 MP y 4.096 px de lado. Ajustar al ancho (hasta 150 %) no lo alcanza con `devicePixelRatio` de hasta 2 en A4 ni en Carta.
+- Medida de memoria fuera de la suite: `pnpm test:memoria` (solo Windows). Tres recorridos (ida, vuelta e ida); falla si algún pico llega a 700 MB, si el reposo a 60 s llega a 400 MB o si el pico del tercero supera al del segundo en más de un 5 %. Sale la regla del 10 %. El paso «escritorio» de `pnpm test` queda en `desktop-checks.mjs --write`. AGENTS.md: línea de la suite y `pnpm test:memoria` al cerrar cada funcionalidad.
+- CA20, recortes de Playwright: `devicePixelRatio` 1,5 en los tres navegadores y 1 y 2 solo en Chromium; el recorrido del PDF de 1.005 páginas entero en Chromium y las primeras 200 páginas en Firefox y WebKit; workers según la memoria libre (uno por GB, hasta los núcleos físicos).
+- CI: el job de Playwright corre en `mcr.microsoft.com/playwright` con la versión de `@playwright/test`, sin instalar navegadores.
+- `rust-version = "1.98"`, la de `rust-toolchain.toml`.
+- Herramientas: `measure-desktop.mjs` anota la fluidez de cada recorrido (cuadros, tareas largas, tiempo de las llamadas de píxeles) y admite `--scale` (escala forzada en la WebView2) y `--window` (tamaño de la ventana en píxeles físicos).
+
+**Probado.**
+- Camino de los píxeles, `devicePixelRatio` 1,25, dos o tres pasadas de cada camino con la medida nueva: con `ImageBitmap`, pico de 367–377 MB y 44–48 s de llamadas de píxeles en el hilo principal; con el búfer devuelto, 363–384 MB y 4,5–4,9 s, sin cuadros de más de 50 ms. Sin devolver el búfer, 580–589 MB y hasta 40 cuadros de más de 50 ms.
+- Tope con `devicePixelRatio` 2 y la ventana del tamaño de la pantalla (lienzo de 4,2 MP): reposo a 60 s de 392 MB con 8 MP y de 397 MB con 4 MP. El tope no mueve la memoria.
+- Playwright tras los recortes: 79 pasan y 8 se saltan, en 121 s con 2 workers y en 103 s con 4 (antes, 376 s).
+- `pnpm test:rapido`: 104/104. `cargo test`: 17/17.
+- `pnpm test:memoria`, tres pasadas seguidas: picos de 373–376 MB, reposo a 60 s de 278–282 MB, el tercer recorrido entre un 5,6 % y un 8,8 % por debajo del segundo; ningún cuadro de más de 50 ms.
+- Validación final, con el portátil a batería: `pnpm test` completo en 315 s, todo OK; `pnpm test:memoria` OK (picos 349/380/357 MB, reposo 286 MB). Antes, una pasada de `pnpm test` falló: Playwright terminó los 87 tests en unos 2,5 min, pero no salió y el plazo de 480 s lo cortó. Una de `pnpm test:memoria` la cortó la suspensión del portátil.
+
+**Queda abierto.**
+- Playwright no salió una vez al terminar los tests (sin error en el log). No se repitió en las otras cuatro pasadas; causa sin identificar.
+- RNF-03 con `devicePixelRatio` 2 y ventana grande: la memoria crece con los píxeles físicos de la ventana, no con el tope. A pantalla completa (1.920 × 1.020) el reposo queda en 392–397 MB, a menos de 10 MB del límite. Con una ventana mayor que la pantalla (2.382 × 1.228) llega a 449 MB y falla. CA5 (tramo 2) mide a zum máximo donde Windows abre la ventana. Decide el mantenedor si RNF-03 fija el tamaño de la ventana o si hay que bajar la memoria por ventana.
+
 ## 2026-12-04 — H1, tramo 1: correcciones (nitidez, RNF-03, F-07)
 
 **Hecho.**

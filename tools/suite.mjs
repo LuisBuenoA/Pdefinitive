@@ -1,5 +1,6 @@
 // Suite completa (`pnpm test`, AGENTS.md): cada paso con plazo; su salida, entera, en .arnes/.
-// Corre todos los pasos aunque alguno falle y termina con un resumen. Objetivo: < 10 min.
+// Corre todos los pasos aunque alguno falle y termina con un resumen. Objetivo: ≤ 8 min en el PC del
+// mantenedor (CA20 pide < 10). La medida de memoria del escritorio va aparte: `pnpm test:memoria`.
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,12 +13,12 @@ const STEPS = [
   { name: 'playwright', seconds: 480, command: ['pnpm', 'exec', 'playwright', 'test'] },
   { name: 'licencias', seconds: 240, command: ['node', 'tools/licenses.mjs'] },
   { name: 'tauri-build', seconds: 900, command: ['pnpm', 'tauri', 'build', '--no-bundle'] },
-  // Sobre la app de escritorio recién compilada (WebView2, por CDP): la medida de H0 (CA1–CA3, CA5
-  // y RNF-03) y, detrás, las comprobaciones de la spec 001 (CA2, CA12, CA17, CA22).
+  // Sobre la app de escritorio recién compilada (WebView2, por CDP): la fase de escritura de H0
+  // (CA3, CA5) y, detrás, las comprobaciones de la spec 001 (CA2, CA4, CA12, CA14, CA17, CA22).
   {
     name: 'escritorio',
-    seconds: 540,
-    command: ['node', 'tools/desktop-checks.mjs', '--measure'],
+    seconds: 240,
+    command: ['node', 'tools/desktop-checks.mjs', '--write'],
     requires: 'tauri-build',
     skipIf: () =>
       process.platform !== 'win32'
