@@ -33,10 +33,11 @@ jobs:
     runs-on: ubuntu-24.04
     # Imagen oficial de Playwright de esa versión: trae los navegadores y sus dependencias de sistema,
     # y no hay que instalarlos en cada ejecución. Con el usuario del runner (1001), como pide su
-    # documentación (Firefox no arranca como root con otro HOME).
+    # documentación (Firefox no arranca como root con otro HOME), y con --init: un PID 1 que recoge
+    # los procesos huérfanos. Sin él, los que mata with-timeout se quedan zombis y su test falla.
     container:
       image: mcr.microsoft.com/playwright:v${{ needs.playwright-version.outputs.version }}-noble
-      options: --user 1001
+      options: --user 1001 --init
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
