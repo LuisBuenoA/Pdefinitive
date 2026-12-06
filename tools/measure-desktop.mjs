@@ -10,13 +10,13 @@
 //   argumento («Abrir con») donde Windows abra la ventana; con --sharpest la lleva a la pantalla de
 //   mayor escala, con --scale fuerza esa escala (devicePixelRatio) en la WebView2 y con --window
 //   redimensiona la ventana en cuanto aparece (área de cliente en píxeles físicos, aunque no quepa en
-//   la pantalla). Mide la primera página y recorre el documento tres veces: ida (hacia abajo), vuelta
-//   e ida, entero o, con --pages N, hasta la página N. Cuenta las páginas del DOM, la fluidez de cada
-//   recorrido (cuadros, tareas largas y tiempo en las llamadas de píxeles del lienzo) y cuánto tarda
-//   en verse nítido lo visible al parar. Suma los Private Bytes del árbol de procesos (la app y sus
-//   WebView2): abierto, cada 2 s durante los recorridos y en reposo a 20 s y 60 s del último
-//   desplazamiento. RNF-03 falla si algún pico llega a 700 MB, si el reposo a 60 s llega a 400 MB o
-//   si el pico del tercer recorrido supera al del segundo en más de un 5 % (la memoria crece al
+//   la pantalla). Mide la primera página y recorre el documento tres veces, entero o, con --pages N,
+//   hasta la página N: ida (hacia abajo), reposo, vuelta e ida, y otro reposo. Cuenta las páginas del
+//   DOM, la fluidez de cada recorrido (cuadros, tareas largas y tiempo en las llamadas de píxeles del
+//   lienzo) y cuánto tarda en verse nítido lo visible al parar. Suma los Private Bytes del árbol de
+//   procesos (la app y sus WebView2): abierto, cada 2 s y, en cada reposo, a 20 s y 60 s del último
+//   desplazamiento. RNF-03 falla si algún pico llega a 700 MB, si el reposo final a 60 s llega a
+//   400 MB o si supera al reposo tras el primer recorrido en más de un 5 % (la memoria crece al
 //   repetir). Por la resolución de cada página (tasks.md, «Pintado a zum alto»), falla además si al
 //   parar lo visible tarda más de 200 ms en estar a resolución completa, si en reposo la tiene alguna
 //   página que no se ve o si, desplazándose a velocidad normal, se ve una página sin ella. Sin corpus/
@@ -51,7 +51,6 @@ import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {
   APP_URL,
   CdpClient,
-  PORT,
   ROOT,
   launch as launchApp,
   memoryDump as dumpMemory,
@@ -77,7 +76,9 @@ const MAX_PAGES_IN_DOM = 10;
 // RNF-03 (brief.md).
 const REST_MAX_MB = 400;
 const PEAK_MAX_MB = 700;
-const MAX_THIRD_PASS_GROWTH = 0.05;
+// La memoria no crece al repetir: el reposo final, como mucho un 5 % sobre el reposo tras el primer
+// recorrido (tasks.md, «Suite y medida»).
+const MAX_REST_GROWTH = 0.05;
 const scale = option('--scale');
 const browserArgs = scale ? [`--force-device-scale-factor=${scale}`] : [];
 // --window ANCHOxALTO: área de cliente de la ventana en píxeles físicos (alta densidad, 2880x1800
@@ -141,7 +142,7 @@ async function memoryDump(browser) {
 const dataDir = mkdtempSync(join(tmpdir(), 'pdefinitive-data-'));
 
 /** Arranca la app con `file` como argumento, como «Abrir con». */
-function launch(file) {
+async function launch(file) {
   return launchApp({ args: [file], dataDir, mode, exe, browserArgs });
 }
 
@@ -151,7 +152,7 @@ async function performancePhase() {
     console.log(`Fase de rendimiento saltada: no existe ${pdf} (corpus/ no está en git).`);
     return { pdf, skipped: true };
   }
-  const app = launch(pdf);
+  const app = await launch(pdf);
   // Con --sharpest, en la pantalla de mayor escala, movida en cuanto aparece la ventana. Por defecto
   // donde la abre Windows (la principal): llevarla a otra pantalla, sobre todo si la mueve otra GPU
   // (portátil con dos), sube el proceso GPU unos 100 MB por sí solo y la medida no sería comparable.
@@ -172,8 +173,8 @@ async function performancePhase() {
 }
 
 async function runPerformancePhase(app, result, placing, keepBrowser) {
-  await waitForCdp(mode === 'release' ? 60_000 : 900_000);
-  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
+  await waitForCdp(mode === 'release' ? 60_000 : 900_000, app.cdpPort);
+  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${app.cdpPort}`);
   keepBrowser(browser);
   const page = browser
     .contexts()
@@ -380,29 +381,36 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
       { speed: NORMAL_SPEED_PX_S, seconds: NORMAL_SCROLL_S },
     );
 
-  // Tres recorridos: ida, vuelta e ida. El tercero repite el sentido del primero con la memoria ya
-  // caliente; si supera al segundo, la memoria crece al repetir.
+  // Recorrido 1 (ida), reposo de 60 s, recorridos 2 y 3 (vuelta e ida) y otro reposo de 60 s. Una fuga
+  // se ve en reposo: el segundo reposo se compara con el primero. Los picos de cada recorrido se
+  // anotan, pero entre ida y vuelta varían por ruido y solo cuentan contra el tope.
   const passes = [];
-  for (const direction of ['down', 'up', 'down']) {
+  const pass = async (direction) => {
     const n = passes.length + 1;
     segment = `pass${n}`;
     passes.push(await scrollThrough(direction));
     await sleep(1500);
     result[`memory_after_pass${n}`] = sample();
     if (args.includes('--dump')) result[`dump_after_pass${n}`] = await memoryDump(browser);
-  }
-
+  };
   // Reposo: medidas a 20 s y a 60 s del último desplazamiento, sin tocar nada.
-  segment = 'rest';
-  const lastEnd = passes.at(-1).end;
-  const waitUntil = (s) => sleep(Math.max(0, lastEnd + s * 1000 - Date.now()));
-  await waitUntil(20);
-  result.memory_rest_20s = sample();
-  result.resolution_at_rest = await resolutionNow();
-  await waitUntil(60);
-  result.memory_rest_60s = sample();
+  const rest = async (name, atTwenty) => {
+    segment = name;
+    const lastEnd = passes.at(-1).end;
+    const waitUntil = (s) => sleep(Math.max(0, lastEnd + s * 1000 - Date.now()));
+    await waitUntil(20);
+    result[`memory_${name}_20s`] = sample();
+    await atTwenty?.();
+    await waitUntil(60);
+    result[`memory_${name}_60s`] = sample();
+    if (args.includes('--dump')) result[`dump_${name}_60s`] = await memoryDump(browser);
+  };
+  await pass('down');
+  await rest('rest1');
+  await pass('up');
+  await pass('down');
+  await rest('rest', async () => (result.resolution_at_rest = await resolutionNow()));
   clearInterval(sampler);
-  if (args.includes('--dump')) result.dump_rest_60s = await memoryDump(browser);
   result.js_heap_mb = await page.evaluate(() =>
     Math.round((performance.memory?.usedJSHeapSize ?? 0) / 1048576),
   );
@@ -413,7 +421,7 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
   const peak = (...segments) =>
     samples.filter((m) => segments.includes(m.segment)).reduce((a, b) => (b.mb > a.mb ? b : a));
   result.memory_peak_pass = passes.map((_, i) => peak(`pass${i + 1}`));
-  result.memory_peak = peak('open', 'pass1', 'pass2', 'pass3', 'rest');
+  result.memory_peak = peak('open', 'pass1', 'rest1', 'pass2', 'pass3', 'rest');
   result.curve_s_segment_total_gpu = samples.map((m) => [
     m.s,
     m.segment,
@@ -421,18 +429,18 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
     m.breakdown['gpu-process'] ?? 0,
   ]);
   result.ca2_pages_ok = Math.max(...passes.map((p) => p.max)) <= MAX_PAGES_IN_DOM;
-  const [p1, p2, p3] = result.memory_peak_pass.map((m) => m.mb);
-  const growth = p3 / p2 - 1;
+  const growth = result.memory_rest_60s.mb / result.memory_rest1_60s.mb - 1;
   result.rnf03 = {
+    rest1_60s_mb: result.memory_rest1_60s.mb,
     rest_60s_mb: result.memory_rest_60s.mb,
+    rest_growth: Math.round(growth * 1000) / 1000,
     peak_mb: result.memory_peak.mb,
-    peak_pass_mb: [p1, p2, p3],
-    third_pass_growth: Math.round(growth * 1000) / 1000,
+    peak_pass_mb: result.memory_peak_pass.map((m) => m.mb),
     rest_ok: result.memory_rest_60s.mb < REST_MAX_MB,
     peak_ok: result.memory_peak.mb < PEAK_MAX_MB,
-    third_pass_ok: growth <= MAX_THIRD_PASS_GROWTH,
+    rest_growth_ok: growth <= MAX_REST_GROWTH,
   };
-  result.rnf03_memory_ok = result.rnf03.rest_ok && result.rnf03.peak_ok && result.rnf03.third_pass_ok;
+  result.rnf03_memory_ok = result.rnf03.rest_ok && result.rnf03.peak_ok && result.rnf03.rest_growth_ok;
   // Resolución de cada página (tasks.md, «Pintado a zum alto»).
   const sharpMs = passes.map((p) => p.sharp_after_stop_ms);
   result.resolution = {
@@ -444,15 +452,15 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
 }
 
 async function emptyPhase() {
-  const app = launchApp({ args: [], dataDir, mode, exe, browserArgs });
+  const app = await launchApp({ args: [], dataDir, mode, exe, browserArgs });
   const placing = windowSize
     ? resizeWindow(app.pid, { width: windowSize[0], height: windowSize[1] })
     : Promise.resolve(null);
   const result = {};
   let browser;
   try {
-    await waitForCdp(mode === 'release' ? 60_000 : 900_000);
-    browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
+    await waitForCdp(mode === 'release' ? 60_000 : 900_000, app.cdpPort);
+    browser = await chromium.connectOverCDP(`http://127.0.0.1:${app.cdpPort}`);
     const page = browser
       .contexts()
       .flatMap((c) => c.pages())
@@ -485,15 +493,15 @@ async function writePhase() {
   const copy = join(tempDir, 'copy á.pdf');
   copyFileSync(join(ROOT, 'fixtures', 'varias-paginas.pdf'), copy);
   const original = readFileSync(copy);
-  const app = launch(copy);
+  const app = await launch(copy);
   const result = { pdf: copy };
   let cdp;
   try {
-    await waitForCdp(60_000);
+    await waitForCdp(60_000, app.cdpPort);
     result.data_folder = dataFolder(app.pid);
-    const targets = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
+    const targets = await (await fetch(`http://127.0.0.1:${app.cdpPort}/json/list`)).json();
     const target = targets.find((o) => o.type === 'page' && /tauri\.localhost/.test(o.url));
-    cdp = await CdpClient.connect(PORT);
+    cdp = await CdpClient.connect(app.cdpPort);
     const { sessionId: pageSession } = await cdp.send('Target.attachToTarget', {
       targetId: target.id,
       flatten: true,
@@ -686,16 +694,17 @@ const perf = result.performance?.skipped ? null : result.performance;
 if (perf?.rnf03) {
   const r = perf.rnf03;
   const [p1, p2, p3] = r.peak_pass_mb;
-  const growth = Math.round(r.third_pass_growth * 100);
+  const growth = Math.round(r.rest_growth * 100);
   console.log(
     `Primera página ${perf.open_to_first_page_ms} ms · devicePixelRatio ${perf.dpr} · vista ${perf.view} · ` +
       `lienzo ${perf.canvas ? `${perf.canvas.width}×${perf.canvas.height} (${perf.canvas.mp} MP)` : '-'} · ` +
       `páginas en el DOM ≤ ${Math.max(...perf.scroll.map((p) => p.max))}`,
   );
   console.log(
-    `RNF-03 (MB): abierto ${perf.memory_open.mb} · picos ${p1} (ida) · ${p2} (vuelta) · ` +
-      `${p3} (ida; ${growth >= 0 ? '+' : ''}${growth} % sobre la vuelta) · ` +
-      `reposo 20 s ${perf.memory_rest_20s.mb} · reposo 60 s ${r.rest_60s_mb} · ` +
+    `RNF-03 (MB): abierto ${perf.memory_open.mb} · pico ${p1} (ida) · reposo tras ella 20 s ` +
+      `${perf.memory_rest1_20s.mb} · 60 s ${r.rest1_60s_mb} · picos ${p2} (vuelta) · ${p3} (ida) · ` +
+      `reposo final 20 s ${perf.memory_rest_20s.mb} · 60 s ${r.rest_60s_mb} ` +
+      `(${growth >= 0 ? '+' : ''}${growth} % sobre el primero) · ` +
       `GPU en el pico ${perf.memory_peak.breakdown['gpu-process'] ?? '-'}`,
   );
   const z = perf.resolution_at_rest;
@@ -720,8 +729,8 @@ const failures = [
   perf?.rnf03 && !perf.rnf03.rest_ok && `RNF-03 (reposo a 60 s ≥ ${REST_MAX_MB} MB)`,
   perf?.rnf03 && !perf.rnf03.peak_ok && `RNF-03 (pico ≥ ${PEAK_MAX_MB} MB)`,
   perf?.rnf03 &&
-    !perf.rnf03.third_pass_ok &&
-    `RNF-03 (pico del tercer recorrido > pico del segundo + ${MAX_THIRD_PASS_GROWTH * 100} %)`,
+    !perf.rnf03.rest_growth_ok &&
+    `RNF-03 (reposo final > reposo tras el primer recorrido + ${MAX_REST_GROWTH * 100} %)`,
   perf?.resolution && !perf.resolution.sharp_ok && `resolución (nítido al parar > ${SHARP_MAX_MS} ms)`,
   perf?.resolution && !perf.resolution.at_rest_ok && 'resolución (en reposo, completa fuera de la vista)',
   perf?.resolution &&

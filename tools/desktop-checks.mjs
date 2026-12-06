@@ -51,6 +51,7 @@ import {
   processTree,
   shutdown,
   sleep,
+  waitForExit,
 } from './cdp.mjs';
 import { FIXTURE_PASSWORD } from './generate-fixtures.mjs';
 import { killTree } from './with-timeout.mjs';
@@ -184,8 +185,8 @@ async function checks() {
   const nuevo = join(work, 'nuevo.pdf'); // no existe, y nadie lo eligió
   for (const f of [uno, dos, ajeno]) copyFileSync(fixture, f);
   const apps = [];
-  const start = (launchArgs) => {
-    const app = launch({ args: launchArgs, dataDir });
+  const start = async (launchArgs) => {
+    const app = await launch({ args: launchArgs, dataDir });
     apps.push(app);
     return app;
   };
@@ -197,8 +198,8 @@ async function checks() {
 
   try {
     // --- Primer arranque: argumento, instancia única y D-01 ---
-    const first = start([uno]);
-    const session = await connect();
+    const first = await start([uno]);
+    const session = await connect(first);
     browser = session.browser;
     let page = session.page;
 
@@ -210,7 +211,7 @@ async function checks() {
     });
 
     await check('instancia-unica', 'CA2', async () => {
-      const second = launch({ args: [dos], dataDir, cdp: false });
+      const second = await launch({ args: [dos], dataDir, cdp: false });
       const exited = await waitExit(second, 15_000);
       assert(exited, 'el segundo lanzamiento no terminó');
       await page.getByRole('tab', { name: 'dos.pdf' }).waitFor({ timeout: 15_000 });
@@ -295,14 +296,18 @@ async function checks() {
       top = await scrollToPage(page, 3, 25);
       // Sin esperar al guardado tras dejar de desplazarse (500 ms): lo guarda el cierre.
       await disconnect();
+      const firstTree = processTree(first.pid).map((p) => p.ProcessId);
       closeWindow(first.pid);
       assert(await waitExit(first, 10_000), 'la ventana no se cerró');
+      // Su WebView2 sale después que la app (a veces segundos después, con el puerto CDP abierto al
+      // principio): se espera a que salga el árbol entero antes de relanzar.
+      assert(await waitForExit(firstTree, 15_000), 'la WebView2 de la primera instancia no terminó');
       const saved = JSON.parse(readFileSync(join(dataDir, 'recent.json'), 'utf8'));
       const entry = saved.entries.find((e) => e.name === 'uno.pdf');
       assert(entry?.position?.page === 2, `posición guardada al cerrar: ${JSON.stringify(entry?.position)}`);
 
-      const relaunched = start([]);
-      const again = await connect();
+      const relaunched = await start([]);
+      const again = await connect(relaunched);
       browser = again.browser;
       page = again.page;
       const recents = page.locator('ul[aria-labelledby="recents-title"] button');
@@ -360,8 +365,7 @@ async function checks() {
     await check('datos-corruptos', 'CA12', async () => {
       writeFileSync(join(dataDir, 'recent.json'), '{ esto no es json');
       writeFileSync(join(dataDir, 'settings.json'), '[1, 2');
-      start([]);
-      const corrupt = await connect();
+      const corrupt = await connect(await start([]));
       browser = corrupt.browser;
       await corrupt.page.locator('.empty .drop').waitFor({ timeout: 30_000 });
       const recents = await corrupt.page.locator('ul[aria-labelledby="recents-title"]').count();
@@ -386,13 +390,14 @@ async function checks() {
       );
     const folders = () => docEntries().map((e) => basename(e.folder));
     const openByInstance = async (path) => {
-      const second = launch({ args: [path], dataDir: idData, cdp: false });
+      const second = await launch({ args: [path], dataDir: idData, cdp: false });
       assert(await waitExit(second, 15_000), 'el segundo lanzamiento no terminó');
     };
     let idTop = 0;
     await check('mismo-id-copia', 'F-07', async () => {
-      apps.push(launch({ args: [a], dataDir: idData }));
-      ({ browser, page } = await connect());
+      const app = await launch({ args: [a], dataDir: idData });
+      apps.push(app);
+      ({ browser, page } = await connect(app));
       await unlock(page);
       await page.locator('[data-page="1"][data-state="painted"]').waitFor({ timeout: 30_000 });
       idTop = await scrollToPage(page, 2, 25);

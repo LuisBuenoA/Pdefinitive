@@ -14,8 +14,8 @@ import { runWithTimeout } from './with-timeout.mjs';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_SECONDS = 600;
 const CONFIGS = [
-  { name: 'pc', seconds: 340, args: [] },
-  { name: 'alta-densidad', seconds: 260, args: ['--scale', '2', '--window', '2880x1800', '--pages', '300'] },
+  { name: 'pc', seconds: 390, args: [] },
+  { name: 'alta-densidad', seconds: 270, args: ['--scale', '2', '--window', '2880x1800', '--pages', '300'] },
 ];
 
 if (process.platform !== 'win32') throw new Error('test:memoria solo funciona en Windows (WebView2)');
@@ -65,7 +65,9 @@ for (const { name, s, perf } of rows) {
   const atRest = perf.resolution_at_rest;
   console.log(
     `  ${name} (${s} s; devicePixelRatio ${perf.dpr}, vista ${perf.view}): abierto ${perf.memory_open.mb} · ` +
-      `picos ${r.peak_pass_mb.join(' / ')} · reposo 20 s ${perf.memory_rest_20s.mb} · reposo 60 s ${r.rest_60s_mb} · ` +
+      `pico 1 ${r.peak_pass_mb[0]} · reposo 1 a 20 s ${perf.memory_rest1_20s.mb} y 60 s ${r.rest1_60s_mb} · ` +
+      `picos 2 y 3 ${r.peak_pass_mb.slice(1).join(' / ')} · reposo final a 20 s ${perf.memory_rest_20s.mb} y ` +
+      `60 s ${r.rest_60s_mb} (${r.rest_growth >= 0 ? '+' : ''}${Math.round(r.rest_growth * 100)} %) · ` +
       `GPU en el pico ${perf.memory_peak.breakdown['gpu-process'] ?? '-'} · ` +
       `páginas en el DOM ≤ ${Math.max(...perf.scroll.map((p) => p.max))} · ` +
       `a resolución completa en reposo ${atRest.full} (visibles ${atRest.visible}) · ` +

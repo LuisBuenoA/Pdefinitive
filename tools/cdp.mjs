@@ -2,13 +2,13 @@
 // medida (`measure-desktop.mjs`) y las comprobaciones de escritorio (`desktop-checks.mjs`).
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { killTree } from './with-timeout.mjs';
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-export const PORT = 9333;
 export const EXE = join(ROOT, 'src-tauri', 'target', 'release', 'pdefinitive.exe');
 /** La página de la app: tauri.localhost en el build de release, localhost:1420 con `tauri dev`. */
 export const APP_URL = /tauri\.localhost|localhost:1420/;
@@ -56,7 +56,7 @@ export function appProcesses() {
  * falta para vigilar la red del Worker desde que nace, cosa que Playwright no expone.
  */
 export class CdpClient {
-  static async connect(port = PORT) {
+  static async connect(port) {
     const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
     const ws = new WebSocket(version.webSocketDebuggerUrl);
     await new Promise((ok, fail) => {
@@ -109,12 +109,12 @@ export class CdpClient {
   }
 }
 
-/** Espera a que WebView2 abra el puerto CDP con la página de la app. */
-export async function waitForCdp(timeoutMs) {
+/** Espera a que WebView2 abra el puerto CDP `port` con la página de la app. */
+export async function waitForCdp(timeoutMs, port) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
-      const r = await fetch(`http://127.0.0.1:${PORT}/json/list`);
+      const r = await fetch(`http://127.0.0.1:${port}/json/list`);
       const targets = await r.json();
       if (targets.some((o) => o.type === 'page' && APP_URL.test(o.url))) return;
     } catch {
@@ -122,7 +122,19 @@ export async function waitForCdp(timeoutMs) {
     }
     await sleep(500);
   }
-  throw new Error(`WebView2 no abrió el puerto CDP ${PORT} en ${timeoutMs / 1000} s`);
+  throw new Error(`WebView2 no abrió el puerto CDP ${port} en ${timeoutMs / 1000} s`);
+}
+
+/** Un puerto TCP libre de 127.0.0.1, elegido por el sistema. */
+export function freePort() {
+  return new Promise((ok, fail) => {
+    const server = createServer();
+    server.on('error', fail);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => ok(port));
+    });
+  });
 }
 
 /**
@@ -130,23 +142,37 @@ export async function waitForCdp(timeoutMs) {
  * (`PDEFINITIVE_DATA_DIR`): una temporal, para no tocar los recientes ni los ajustes del usuario.
  * `mode` dev usa `pnpm tauri dev`. `exe` permite medir otro build de release (comparaciones A/B).
  * `browserArgs`, argumentos de más para la WebView2 (p. ej. `--force-device-scale-factor=2`).
+ * Con `cdp`, cada lanzamiento abre un puerto CDP libre distinto (`app.cdpPort`): la WebView2 de una
+ * instancia anterior puede seguir viva, con su puerto, después de que salga la app.
  */
-export function launch({ args = [], dataDir, mode = 'release', cdp = true, exe = EXE, browserArgs = [] }) {
+export async function launch({
+  args = [],
+  dataDir,
+  mode = 'release',
+  cdp = true,
+  exe = EXE,
+  browserArgs = [],
+}) {
   if (mode === 'release' && !existsSync(exe)) {
     throw new Error(`No existe ${exe}: compila antes (pnpm tauri build --no-bundle, o pnpm test)`);
   }
   const env = { ...process.env, PDEFINITIVE_DATA_DIR: dataDir };
-  const extra = [...(cdp ? [`--remote-debugging-port=${PORT}`] : []), ...browserArgs];
+  const port = cdp ? await freePort() : null;
+  const extra = [...(cdp ? [`--remote-debugging-port=${port}`] : []), ...browserArgs];
   if (extra.length) env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = extra.join(' ');
-  if (mode === 'release') return spawn(exe, args, { env, stdio: 'ignore' });
   const quoted = args.map((a) => `"${a}"`).join(' ');
-  return spawn(`pnpm tauri dev -- -- ${quoted}`, { env, cwd: ROOT, shell: true, stdio: 'ignore' });
+  const app =
+    mode === 'release'
+      ? spawn(exe, args, { env, stdio: 'ignore' })
+      : spawn(`pnpm tauri dev -- -- ${quoted}`, { env, cwd: ROOT, shell: true, stdio: 'ignore' });
+  app.cdpPort = port;
+  return app;
 }
 
-/** Conecta Playwright a la WebView2 de la app y devuelve su página. */
-export async function connect(timeoutMs = 60_000) {
-  await waitForCdp(timeoutMs);
-  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
+/** Conecta Playwright a la WebView2 de la app (`launch`) y devuelve su página. */
+export async function connect(app, timeoutMs = 60_000) {
+  await waitForCdp(timeoutMs, app.cdpPort);
+  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${app.cdpPort}`);
   const page = browser
     .contexts()
     .flatMap((c) => c.pages())
@@ -277,10 +303,33 @@ export function moveToSharpestMonitor(pid) {
   return target.scale;
 }
 
-/** Mata el árbol de la app y devuelve lo que quede vivo (debe quedar nada). */
+const isAlive = (pid) => {
+  try {
+    process.kill(pid, 0); // solo comprueba que existe
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+};
+
+/** Espera a que salgan todos los procesos `pids` (un árbol capturado antes), hasta `ms`. */
+export async function waitForExit(pids, ms) {
+  const deadline = Date.now() + ms;
+  while (pids.some(isAlive)) {
+    if (Date.now() > deadline) return false;
+    await sleep(100);
+  }
+  return true;
+}
+
+/**
+ * Mata el árbol de la app, espera a que salga entero (su WebView2 sale después que la app) y devuelve
+ * lo que quede vivo (debe quedar nada).
+ */
 export async function shutdown(app) {
+  const pids = processTree(app.pid).map((p) => p.ProcessId);
   killTree(app.pid);
-  await sleep(1000);
+  await waitForExit(pids, 15_000);
   return processTree(app.pid).map((p) => p.Name);
 }
 

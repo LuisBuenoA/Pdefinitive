@@ -1,5 +1,42 @@
 # Changelog
 
+## 2026-12-06 — H1, tramo 1: cierre
+
+**Hecho.**
+- Regla de crecimiento de `test:memoria` (arquitecto con el mantenedor; `tasks.md`, «Suite y medida»):
+  - en cada configuración, recorrido 1, reposo de 60 s, recorridos 2 y 3 y otro reposo de 60 s;
+  - falla si el reposo final supera al primero en más de un 5 %, si algún pico llega a 700 MB o si el reposo final llega a 400 MB;
+  - se quita la regla que comparaba el pico del tercer recorrido con el del segundo, y los picos siguen en el informe.
+- Intermitente de `recientes` (CA12) en el paso «escritorio»:
+  - Causa: al cerrar la ventana, `pdefinitive.exe` sale, pero su WebView2 sigue viva. Retuvo el puerto CDP 100–180 ms en las trazas, y en 1 de 10 relanzamientos 4 de sus procesos seguían vivos 4,9 s después. La app relanzada podía encontrarse el puerto 9333 ocupado.
+  - Corrección: cada lanzamiento usa un puerto CDP libre distinto (`launch` en `tools/cdp.mjs`). Antes de relanzar, se espera a que salga el árbol entero de la instancia anterior, tanto en `recientes` como en `shutdown`.
+- CA10 en Firefox, en Linux (CI):
+  - Causa: Firefox no abre otro diálogo de fichero desde un `<input type=file>` cuyo diálogo anterior no avisó de que se cerró. Con Playwright, en Linux, a veces no avisa nunca. Como la app reutilizaba un solo `<input>`, después de eso Ctrl+O ya no abría nada.
+  - Corrección: un `<input>` nuevo en cada elección (`src/platform/web.ts`). Nada que ver con Alt+AvPág ni Alt+RePág.
+- `measure-edge.mjs` mide también con una vista mayor que la pantalla. Agranda la ventana por Win32 (`SWP_NOSENDCHANGING`) y comprueba con una captura que se pintan los píxeles de dispositivo pedidos. Cada llamada CDP tiene plazo.
+- ADR-002 y ADR-007 pasan a ACEPTADA (decisión del mantenedor).
+
+**Probado.**
+- `pnpm test`: todo OK en 336 s (Playwright 83 OK y 10 saltados; escritorio 13/13).
+- `pnpm test:memoria`: OK en las dos configuraciones, en 555 s. Las dos corrieron con batería.
+  - pc: reposos de 228 y 225 MB (−1 %), picos de 322, 289 y 294.
+  - alta-densidad: reposos de 394 y 392 MB (0 %), picos de 489, 469 y 500.
+  - En las dos, ningún cuadro de más de 50 ms, nítido al parar en ≤ 5 ms y 0 cuadros sin nitidez a 1.200 px/s.
+- El paso «escritorio», cinco veces seguidas: 13/13 en las cinco.
+- Firefox en Linux (WSL, Playwright 1.65.2), CA1 y CA10 40 veces cada uno: 7 fallos de 80 antes de la corrección y 0 de 80 después. La CI de c36e1ce ya había pasado.
+- Referencias (MB; abierto · picos · reposo a 20 s / 60 s):
+
+  | | pc (1.375 × 1.000 px de dispositivo) | alta-densidad (2.880 × 1.800) |
+  |---|---|---|
+  | App sin documento | 174 · — · 169 / 163 | 191 · — · 181 / 175 |
+  | Visor de PDF de Edge | 562 · 1.008 / 1.016 / 993 · 752 / 561 | 783 · 1.262 / 1.167 / 1.159 · 1.106 / 601 |
+  | La app (`test:memoria`) | 230 · 322 / 289 / 294 · 224 / 225 | 384 · 489 / 469 / 500 · 392 / 392 |
+
+**Queda abierto.**
+- Alta-densidad cumple con poco margen: el reposo queda en 392–394 MB, frente al tope de 400. Lo que queda es base de WebView2 (175), recursos de la GPU (unos 210 en reposo) y lienzos visibles.
+- `test:memoria` y la suite de cierre corrieron con batería (decisión del mantenedor). Las medidas anteriores eran enchufado.
+- En alta-densidad, Edge pinta 2.880 × 1.800 px, pero su ventana en pantalla es de 2.304 × 1.485. Con `--force-device-scale-factor=2` en una pantalla al 125 %, Edge no reparte el área de cliente por la escala forzada. La superficie de salida de su GPU puede ser menor que la de la app.
+
 ## 2026-12-06 — H1, tramo 1: desbloqueo (alta densidad, compositor, referencias de memoria)
 
 **Hecho.**

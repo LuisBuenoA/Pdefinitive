@@ -6,12 +6,12 @@
 | ADR | Título | Estado |
 |---|---|---|
 | ADR-001 | Stack: Tauri 2 + Svelte 5 + TypeScript, sin sidecar | ACEPTADA |
-| ADR-002 | Motor de PDF: PDFium en WASM (`@embedpdf/pdfium`) en un Worker | PROPUESTA |
+| ADR-002 | Motor de PDF: PDFium en WASM (`@embedpdf/pdfium`) en un Worker | ACEPTADA |
 | ADR-003 | Qué se guarda en el PDF y cómo | PROPUESTA |
 | ADR-004 | Datos propios de la aplicación | PROPUESTA |
 | ADR-005 | Licencias admitidas | ACEPTADA |
 | ADR-006 | Unicode-3.0 admitida en las dependencias | ACEPTADA |
-| ADR-007 | Píxeles de una página: `ArrayBuffer` transferido (sustituye un punto de ADR-002) | PROPUESTA |
+| ADR-007 | Píxeles de una página: `ArrayBuffer` transferido (sustituye un punto de ADR-002) | ACEPTADA |
 
 ---
 
@@ -33,6 +33,7 @@
 - **Consecuencias:** dos lenguajes (TypeScript y un poco de Rust de configuración). En Mac y Linux la WebView es WebKit, no Chromium: los tests e2e corren también en WebKit.
 
 ## ADR-002 — Motor de PDF
+- **Estado:** ACEPTADA.
 - **Decisión:** **PDFium compilado a WASM**, tal como lo publica `@embedpdf/pdfium` (MIT; PDFium, Apache-2.0). Solo ese paquete: ni el visor ni los complementos de EmbedPDF. El `.wasm` se sirve desde la propia app, nunca desde un CDN.
 - **El motor corre en un Web Worker.** Contrato:
   - Todo es asíncrono y por identificador de documento; varios documentos abiertos a la vez (pestañas).
@@ -81,7 +82,7 @@
 - **Consecuencia:** el aviso de Unicode-3.0 entra en los avisos de terceros que acompañan a la app. Es deuda de H5, junto con los avisos de las bibliotecas que lleva el binario de PDFium.
 
 ## ADR-007 — Píxeles de una página: `ArrayBuffer` transferido
-- **Estado:** PROPUESTA. Sustituye solo este punto de ADR-002: «Pintar una página devuelve un `ImageBitmap` transferido (sin copia) a una escala dada». El resto de ADR-002 no cambia, tampoco la cancelación de las peticiones obsoletas.
+- **Estado:** ACEPTADA. Sustituye solo este punto de ADR-002: «Pintar una página devuelve un `ImageBitmap` transferido (sin copia) a una escala dada». El resto de ADR-002 no cambia, tampoco la cancelación de las peticiones obsoletas.
 - **Contexto:**
   - La interfaz pinta cada página en un lienzo 2D con `putImageData` (spec 001, `tasks.md`, «Pintado a zum alto»). Con `bitmaprenderer` o `drawImage`, Chromium sube cada página por la caché de imágenes de la GPU, que retiene unos 250 MB (RNF-03).
   - Con un `ImageBitmap`, `putImageData` necesita antes sus píxeles: un lienzo de trabajo, `drawImage` y `getImageData`. Son cuatro copias de cada página: una en el Worker (de la memoria del motor al `ImageBitmap`) y tres en el hilo principal (`drawImage`, `getImageData` y `putImageData`).

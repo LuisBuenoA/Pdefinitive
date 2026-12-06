@@ -16,31 +16,33 @@ import {
 } from './appdata';
 import { ReadError, notYetImplemented, type OpenedFile, type Platform } from './platform';
 
-/** Un solo <input type="file">, siempre en el documento. No se escucha `cancel`: Firefox lo emite
- *  también cuando el diálogo se intercepta (Playwright) y el `change` llega después. Una elección
- *  cancelada se queda pendiente hasta la siguiente, que la resuelve con `null`. */
+/** Un <input type="file"> nuevo en cada elección, en el documento mientras dura. Firefox no abre otro
+ *  diálogo desde un elemento cuyo diálogo anterior no avisó de que se cerró, y a veces no avisa
+ *  nunca (con Playwright, en Linux): con un solo elemento, la app ya no podría abrir nada más en esa
+ *  sesión. No se escucha `cancel`: Firefox lo emite también cuando el diálogo se intercepta
+ *  (Playwright) y el `change` llega después. Una elección cancelada se queda pendiente hasta la
+ *  siguiente, que la resuelve con `null`. */
 let fileInput: HTMLInputElement | null = null;
 let pendingPick: ((file: File | null) => void) | null = null;
 
 function pickFile(): Promise<File | null> {
-  if (!fileInput) {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.pdf,application/pdf';
-    input.hidden = true;
-    input.addEventListener('change', () => {
-      const file = input.files?.[0] ?? null;
-      input.value = ''; // para que volver a elegir el mismo fichero dispare `change`
-      pendingPick?.(file);
-      pendingPick = null;
-    });
-    document.body.append(input);
-    fileInput = input;
-  }
   pendingPick?.(null);
+  fileInput?.remove();
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.pdf,application/pdf';
+  input.hidden = true;
+  document.body.append(input);
+  fileInput = input;
   return new Promise((resolve) => {
-    pendingPick = resolve;
-    fileInput!.click();
+    // Solo resuelve la elección de este elemento: un `change` tardío de uno anterior no cuenta.
+    const settle = (file: File | null) => {
+      if (pendingPick === settle) pendingPick = null;
+      resolve(file);
+    };
+    pendingPick = settle;
+    input.addEventListener('change', () => settle(input.files?.[0] ?? null), { once: true });
+    input.click();
   });
 }
 

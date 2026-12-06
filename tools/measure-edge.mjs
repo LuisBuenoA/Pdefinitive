@@ -5,8 +5,9 @@
 // - Edge (msedge.exe) con un --user-data-dir propio en un temporal, en ventana de aplicación (--app:
 //   sin pestañas ni barra de direcciones, como la ventana de la app), sin sincronización y sin
 //   desplazamiento suave. Con --scale, --force-device-scale-factor.
-// - --window: la vista (innerWidth × innerHeight × devicePixelRatio) en píxeles físicos, la misma que
-//   la de la app en esa configuración; la ventana se agranda lo que ocupe la barra de título de Edge.
+// - --window: la vista (innerWidth × innerHeight × devicePixelRatio) en píxeles de dispositivo, la
+//   misma que la de la app en esa configuración, aunque no quepa en la pantalla; la ventana se
+//   agranda lo que ocupe la barra de título de Edge. Se comprueba con una captura de la vista.
 // - --zoom: el zum del visor de Edge (`#zoom=` en la URL; 100 % = 4/3 px CSS por punto), el mismo
 //   tamaño de página que ajustar al ancho en la app.
 // - Recorrido: abierto, tres recorridos (ida, vuelta e ida) con la rueda por CDP, 0,9 pantallas por
@@ -17,7 +18,7 @@
 //   aparte), al abrir, cada 2 s durante los recorridos y en reposo. Con --dump, los asignadores de
 //   Chromium a 60 s de reposo.
 // Una copia del PDF en un temporal: nunca se abre el de corpus/.
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -67,6 +68,45 @@ function processTreeAsync(root) {
       },
     ),
   );
+}
+
+/**
+ * Agranda la ventana visible más grande del proceso `pid` hasta un área de cliente `[ancho, alto]`
+ * en píxeles físicos, aunque no quepa en la pantalla (SWP_NOSENDCHANGING | SWP_NOZORDER |
+ * SWP_NOACTIVATE). Devuelve el área de cliente que queda.
+ */
+function growWindow(pid, [width, height]) {
+  const script = `Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class PdGrow {
+  public delegate bool EnumProc(IntPtr h, IntPtr p);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr p);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rt, B; }
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
+  [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out R r);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);
+  public static string Grow(uint pid, int cw, int ch) {
+    IntPtr best = IntPtr.Zero; long area = 0;
+    EnumWindows((h, p) => { uint q; R r; GetWindowThreadProcessId(h, out q);
+      if (q == pid && IsWindowVisible(h) && GetWindowRect(h, out r) && (long)(r.Rt - r.L) * (r.B - r.T) > area) {
+        area = (long)(r.Rt - r.L) * (r.B - r.T); best = h; }
+      return true; }, IntPtr.Zero);
+    if (best == IntPtr.Zero) throw new Exception("Edge sin ventana visible");
+    R w, c; GetWindowRect(best, out w); GetClientRect(best, out c);
+    SetWindowPos(best, IntPtr.Zero, 0, 0, cw + (w.Rt - w.L) - c.Rt, ch + (w.B - w.T) - c.B, 0x414);
+    GetClientRect(best, out c);
+    return c.Rt + "x" + c.B;
+  }
+}
+'@
+[PdGrow]::Grow(${pid}, ${width}, ${height})`;
+  const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  return out.trim().split('x').map(Number);
 }
 
 /** Private Bytes del árbol de Edge, en MB, por tipo de proceso. */
@@ -133,8 +173,16 @@ try {
     if (!(sessions.page && sessions.viewer)) await sleep(500);
   }
   if (!sessions.viewer) throw new Error('no apareció el visor de PDF de Edge');
+  // Cada llamada CDP con plazo: si el visor deja de responder, el error dice dónde.
+  const send = (method, params, session) =>
+    Promise.race([
+      cdp.send(method, params, session),
+      sleep(20_000).then(() => {
+        throw new Error(`${method} sin respuesta en 20 s`);
+      }),
+    ]);
   const evaluate = async (session, expression) =>
-    (await cdp.send('Runtime.evaluate', { expression, returnByValue: true }, session)).result.value;
+    (await send('Runtime.evaluate', { expression, returnByValue: true }, session)).result.value;
   const state = () =>
     evaluate(
       sessions.viewer,
@@ -167,14 +215,34 @@ try {
     }
   }
   await sleep(3000);
+  // Edge (Chromium) recorta su ventana a la pantalla, también por CDP. Si la vista no cabe, la
+  // ventana se agranda con SetWindowPos y SWP_NOSENDCHANGING (sin WM_WINDOWPOSCHANGING ni
+  // WM_GETMINMAXINFO, donde se recorta), corrigiendo el área de cliente hasta que la vista mida lo
+  // pedido. Con --force-device-scale-factor distinto del de la pantalla, Edge no reparte el área de
+  // cliente por esa escala: se ajusta midiendo la vista, no calculando.
+  const fits = (x) => Math.round(x.w * x.dpr) === view[0] && Math.round(x.h * x.dpr) === view[1];
+  if (view && !fits(await viewNow())) {
+    let client = [view[0], view[1]];
+    for (let i = 0; i < 3; i++) {
+      const got = growWindow(edge.pid, client);
+      await sleep(2500);
+      const x = await viewNow();
+      if (fits(x)) break;
+      const k = got[0] / x.w; // píxeles de cliente por px CSS
+      client = [Math.round((view[0] / x.dpr) * k), got[1] + Math.round((view[1] / x.dpr - x.h) * k)];
+    }
+    result.window_client = client.join('x');
+  }
   const v = await viewNow();
   Object.assign(result, { dpr: v.dpr, view: `${v.w}x${v.h}`, total_pages: (await state()).total });
-  // Edge (Chromium) ajusta su ventana a la pantalla: no puede ser mayor, ni con SetWindowPos.
-  if (view && (Math.round(v.w * v.dpr) !== view[0] || Math.round(v.h * v.dpr) !== view[1])) {
+  // Lo que pinta de verdad: la captura de la vista, en píxeles (cabecera del PNG).
+  const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' }, sessions.page);
+  const png = Buffer.from(data, 'base64');
+  result.view_device = `${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`;
+  if (view && result.view_device !== `${view[0]}x${view[1]}`) {
     result.view_requested = `${view[0]}x${view[1]}`;
-    result.view_device = `${Math.round(v.w * v.dpr)}x${Math.round(v.h * v.dpr)}`;
     console.log(
-      `Aviso: Edge ajusta la ventana a la pantalla; vista de ${result.view_device} px de dispositivo en lugar de ${result.view_requested}.`,
+      `Aviso: vista de ${result.view_device} px de dispositivo en lugar de ${result.view_requested}.`,
     );
   }
 
@@ -198,7 +266,7 @@ try {
   // o hasta la primera y el principio (vuelta).
   const step = Math.round(0.9 * v.h);
   const wheel = (dy) =>
-    cdp.send(
+    send(
       'Input.dispatchMouseEvent',
       { type: 'mouseWheel', x: Math.round(v.w / 2), y: Math.round(v.h / 2), deltaX: 0, deltaY: dy },
       sessions.page,
@@ -217,6 +285,7 @@ try {
       steps++;
       if (steps % 4 !== 0) continue;
       current = await state();
+      if (steps % 200 === 0) console.log(`  paso ${steps}: página ${current.page}`);
       // Atascado: la página no cambia en 400 pasos (unas 100 pantallas).
       stalled = current.page === lastPage ? stalled + 4 : 0;
       lastPage = current.page;
