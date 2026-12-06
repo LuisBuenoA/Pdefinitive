@@ -22,7 +22,10 @@ export default defineConfig({
   reporter: [
     ['list'],
     ['./tools/playwright-hang-reporter.mjs'],
-    ...(process.env.CI ? [['html', { open: 'never', outputFolder: 'playwright-report' }] as const] : []),
+    // En la CI, además, cada fallo como anotación del job: se lee sin descargar el log ni el informe.
+    ...(process.env.CI
+      ? ([['html', { open: 'never', outputFolder: 'playwright-report' }], ['github']] as const)
+      : []),
   ],
   use: {
     baseURL: 'http://localhost:4173',
