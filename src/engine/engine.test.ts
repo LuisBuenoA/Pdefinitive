@@ -1,5 +1,12 @@
 import { describe, expect, test } from 'vitest';
-import { Engine, EngineError, type WorkerChannel, type WorkerRequest, type WorkerResponse } from './engine';
+import {
+  Engine,
+  EngineError,
+  nextInQueue,
+  type WorkerChannel,
+  type WorkerRequest,
+  type WorkerResponse,
+} from './engine';
 
 /** Worker falso: guarda lo recibido y responde cuando el test lo pide. */
 class FakeWorker implements WorkerChannel {
@@ -99,6 +106,21 @@ describe('engine client', () => {
     const late = new ArrayBuffer(8);
     workers[0].respond({ type: 'ok', num: p.num, result: { width: 1, height: 2, pixels: late } });
     expect(workers[0].received.at(-1)).toEqual({ type: 'recycle', buffer: late });
+  });
+
+  test('a low-priority render waits until no other request is queued', async () => {
+    const { engine, workers } = setup();
+    workers[0].respond({ type: 'ready' });
+    void engine.render(1, 0, 1, undefined, 'low');
+    void engine.render(1, 1, 1);
+    await tick();
+    const queue = workers[0].requests();
+    expect(queue.map((q) => q.args)).toEqual([
+      { id: 1, page: 0, scale: 1, priority: 'low' },
+      { id: 1, page: 1, scale: 1 },
+    ]);
+    expect(nextInQueue(queue)).toBe(1); // la de prioridad normal pasa delante
+    expect(nextInQueue(queue.slice(0, 1))).toBe(0); // sola, se atiende
   });
 
   test('Worker errors arrive with their code', async () => {

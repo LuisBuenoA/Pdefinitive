@@ -5,7 +5,7 @@
 
 | ADR | Título | Estado |
 |---|---|---|
-| ADR-001 | Stack: Tauri 2 + Svelte 5 + TypeScript, sin sidecar | PROPUESTA |
+| ADR-001 | Stack: Tauri 2 + Svelte 5 + TypeScript, sin sidecar | ACEPTADA |
 | ADR-002 | Motor de PDF: PDFium en WASM (`@embedpdf/pdfium`) en un Worker | PROPUESTA |
 | ADR-003 | Qué se guarda en el PDF y cómo | PROPUESTA |
 | ADR-004 | Datos propios de la aplicación | PROPUESTA |
@@ -16,6 +16,7 @@
 ---
 
 ## ADR-001 — Stack
+- **Estado:** ACEPTADA.
 - **Decisión:**
   - Interfaz: **Svelte 5 + TypeScript + Vite**, con pnpm.
   - Escritorio: **Tauri 2** solo como envoltorio: ventana, diálogos, sistema de ficheros, asociación de `.pdf`, impresión si hace falta. Nada de lógica de PDF en Rust.

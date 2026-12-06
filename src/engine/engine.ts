@@ -173,10 +173,19 @@ export class Engine {
 
   /**
    * Pinta una página (índice desde 0) a `scale` píxeles por punto. Abortar `signal` la descarta.
-   * Una vez copiados al lienzo, los píxeles se devuelven con `recycle`.
+   * Con prioridad baja, el Worker la atiende cuando no le queda otra petición. Una vez copiados al
+   * lienzo, los píxeles se devuelven con `recycle`.
    */
-  render(id: DocumentId, page: number, scale: number, signal?: AbortSignal): Promise<RenderedPage> {
-    return this.call('render', { id, page, scale }, { signal });
+  render(
+    id: DocumentId,
+    page: number,
+    scale: number,
+    signal?: AbortSignal,
+    priority: 'high' | 'low' = 'high',
+  ): Promise<RenderedPage> {
+    return this.call('render', priority === 'low' ? { id, page, scale, priority } : { id, page, scale }, {
+      signal,
+    });
   }
 
   /**

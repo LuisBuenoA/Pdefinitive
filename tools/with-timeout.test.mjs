@@ -31,11 +31,16 @@ describe('with-timeout', () => {
       `require('node:fs').writeFileSync(${JSON.stringify(file)}, String(n.pid));`,
       'setInterval(() => {}, 1000);',
     ].join(' ');
-    const r = await runWithTimeout({ seconds: 3, command: ['node', '-e', script] });
+    const output = join(tempDir, 'output.log');
+    const r = await runWithTimeout({ seconds: 3, command: ['node', '-e', script], output });
     expect(r).toEqual({ code: TIMEOUT_EXIT_CODE, timedOut: true });
     const grandchild = Number(readFileSync(file, 'utf8'));
     expect(grandchild).toBeGreaterThan(0);
     await new Promise((r) => setTimeout(r, 500));
     expect(alive(grandchild)).toBe(false);
+    // Antes de matar, la salida lista los procesos vivos del árbol, el nieto incluido.
+    const log = readFileSync(output, 'utf8');
+    expect(log).toContain('plazo de 3 s agotado');
+    expect(log).toMatch(new RegExp(`^\\s+${grandchild} \\(padre \\d+\\) .*setInterval`, 'm'));
   });
 });

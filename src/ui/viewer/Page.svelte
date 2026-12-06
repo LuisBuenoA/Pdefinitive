@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { EngineError, type DocumentId, type Engine, type RenderedPage } from '../../engine/engine';
   import { t } from '../i18n/i18n.svelte';
+  import type { Resolution } from './layout';
 
   let {
     engine,
@@ -11,6 +13,8 @@
     width,
     height,
     scale,
+    lowScale,
+    resolution,
     onpainted,
   }: {
     engine: Engine;
@@ -21,13 +25,20 @@
     left: number;
     width: number;
     height: number;
-    /** Píxeles de dispositivo por punto PDF. */
+    /** Píxeles de dispositivo por punto PDF, a resolución completa. */
     scale: number;
+    /** Lo mismo, a baja resolución (como mucho 1 MP). */
+    lowScale: number;
+    /** Lo que debe guardar el lienzo (layout.ts, `resolutionFor`). */
+    resolution: Resolution;
     onpainted?: (index: number) => void;
   } = $props();
 
   let canvasEl: HTMLCanvasElement | undefined;
   let status = $state<'pending' | 'painted' | 'error'>('pending');
+  /** Lo que guarda el lienzo ahora, y a qué escala. */
+  let held = $state<Resolution>('none');
+  let heldScale = 0;
 
   function draw(canvas: HTMLCanvasElement, page: RenderedPage) {
     // El lienzo mide lo que el mapa de bits: con la caja de layout.ts, CSS × devicePixelRatio, y el
@@ -51,19 +62,36 @@
     canvas.height = 0;
   }
 
-  // Pinta, y vuelve a pintar si cambia la escala (otra pantalla): mientras llega el nuevo, se ve el
-  // anterior, sin parpadeo.
+  // Pinta a la resolución pedida (tasks.md, «Pintado a zum alto»), y vuelve a pintar si cambia la
+  // escala (otra pantalla). Mientras llega el nuevo mapa de bits, se ve el anterior, sin parpadeo.
   $effect(() => {
     const canvas = canvasEl;
     if (!canvas) return;
+    const want = resolution;
+    const target = want === 'full' ? scale : lowScale;
+    const has = untrack(() => held);
+    if (want === 'none') {
+      // En reposo, lo que no se ve suelta sus píxeles.
+      clear(canvas);
+      heldScale = 0;
+      held = 'none';
+      if (untrack(() => status) === 'painted') status = 'pending';
+      return;
+    }
+    // La baja resolución solo sirve para rebajar una página que tenía la completa; sin nada, se queda
+    // sin nada hasta que haga falta verla.
+    if (want === 'low' && has !== 'full') return;
+    if (has === want && heldScale === target) return;
     const controller = new AbortController();
-    engine.render(id, index, scale, controller.signal).then(
+    engine.render(id, index, target, controller.signal, want === 'full' ? 'high' : 'low').then(
       (rendered) => {
         // Llegó tarde (página desmontada o pintado cancelado): los píxeles vuelven al Worker.
         if (controller.signal.aborted) return engine.recycle(rendered.pixels);
         draw(canvas, rendered);
+        heldScale = target;
+        held = want;
         status = 'painted';
-        onpainted?.(index);
+        if (want === 'full') onpainted?.(index);
       },
       (error: unknown) => {
         if (controller.signal.aborted || (error instanceof EngineError && error.code === 'cancelled')) return;
@@ -85,6 +113,7 @@
   class="page"
   data-page={index + 1}
   data-state={status}
+  data-resolution={held}
   style:top="{top}px"
   style:left="{left}px"
   style:width="{width}px"

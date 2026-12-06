@@ -7,8 +7,8 @@ import { bitmapSize, type Size } from '../../src/engine/engine';
 import { computeLayout } from '../../src/ui/viewer/layout';
 import { expect, fixtureCopy, openPainted, test, type HarnessWindow } from './base';
 
-// Con 800 px de ancho, ajustar al ancho deja el A4 del fixture en ~129 %: por debajo del tope de la
-// base (8 MP) también con devicePixelRatio 2.
+// Con 800 px de ancho, ajustar al ancho deja el A4 del fixture en ~95 % (1,27 px CSS por punto;
+// 100 % = 4/3): por debajo del tope de la base (8,5 MP) también con devicePixelRatio 2.
 const VIEWPORT = { width: 800, height: 700 };
 
 interface Shown {
@@ -164,6 +164,43 @@ for (const dpr of [1, 1.5, 2]) {
     });
   });
 }
+
+test('CA4: an A4 at 150 % with devicePixelRatio 2, the largest page of the default view, is painted 1:1', async ({
+  playwright,
+  baseURL,
+  browserName,
+  tmp,
+}) => {
+  test.skip(browserName !== 'chromium', 'la escala real de la pantalla se fija al lanzar Chromium');
+  // Con 1.800 px CSS de ancho (el visor, unos 1.280), ajustar al ancho llega al 150 % (2 px CSS por
+  // punto): el lienzo del A4 mide 2.381 × 3.368 px (8,02 MP), por debajo del tope de la base (8,5 MP).
+  // Con la escala real, no la emulada: con la emulada, Chromium reescala al componer los lienzos de
+  // ancho impar en píxeles de dispositivo (2.381 = 1.190,5 px CSS); con la real, no.
+  const browser = await playwright.chromium.launch({
+    args: ['--force-device-scale-factor=2', '--window-size=1800,900'],
+  });
+  try {
+    const context = await browser.newContext({
+      viewport: null,
+      deviceScaleFactor: undefined,
+      locale: 'es-ES',
+    });
+    const page = await context.newPage();
+    await page.goto(new URL('/?harness', baseURL).href);
+    await openPainted(page, fixtureCopy(tmp, 'varias-paginas.pdf'));
+    const s = await shown(page);
+    expect(s.dpr).toBe(2);
+    expect(computeLayout(s.sizes, s.clientWidth, s.dpr).scale).toBe(2);
+    expect(s.canvas).toEqual({ width: 2381, height: 3368 });
+    expectCanvasGeometry(s);
+    const result = await compareWithEngine(page, s, renderScale(s));
+    expect(result.canvasDiff, 'píxeles del lienzo distintos del render del motor').toBe(0);
+    expect(result.shotWidth).toBeGreaterThan(500);
+    expect(result.screenDiff, 'píxeles en pantalla distintos del render del motor').toBe(0);
+  } finally {
+    await browser.close();
+  }
+});
 
 test('CA4: with the real Windows scale (125 %, 150 %), what is on screen is the engine render', async ({
   playwright,

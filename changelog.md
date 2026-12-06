@@ -1,5 +1,38 @@
 # Changelog
 
+## 2026-12-06 — H1, tramo 1: últimas correcciones (resolución por página, dos configuraciones de memoria, tope de 8,5 MP)
+
+**Hecho.**
+- Resolución de cada página montada (`tasks.md`, «Pintado a zum alto»):
+  - a resolución completa solo lo visible y, al desplazarse, la página siguiente en ese sentido;
+  - el resto, a baja resolución (≤ 1 MP; solo rebaja una página que tenía la completa) o sin lienzo;
+  - en reposo (1 s sin desplazamiento), solo lo visible;
+  - los pintados de baja resolución esperan en la cola del Worker;
+  - `data-resolution` en cada página; test `resolution.spec.ts` en los tres navegadores.
+- Ajustar al ancho llega a 150 % (2 px CSS por punto), como dice la spec; antes se quedaba en 112,5 %.
+- Tope de la base: 8,5 MP y 4.096 px de lado. Así un A4 a 150 % con escala 2 (2.381 × 3.368 px) y una Carta se pintan 1:1 (spec, CA4). El caso del A4 está en `sharpness.spec.ts`, solo en Chromium y con la escala real: con la emulada, Chromium reescala los lienzos de ancho impar en píxeles de dispositivo.
+- `pnpm test:memoria` (`tools/memoria.mjs`) mide dos configuraciones con las mismas reglas:
+  - **pc**, la pantalla del PC, con el PDF de 1.005 páginas;
+  - **mac**, con escala 2 y un área de cliente de 2.880 × 1.800 px, hasta la página 300.
+  `measure-desktop.mjs` mide además el tiempo hasta verse nítido al parar, las páginas a resolución completa en reposo y el desplazamiento a 1.200 px/s.
+- Cuelgues de Playwright:
+  - `globalTimeout` de 420 s;
+  - un reporter que, al agotarse, lista los tests sin terminar en `.arnes/playwright-pendientes.txt`;
+  - `suite.mjs` anota los procesos de navegador y del webServer que quedan vivos;
+  - `with-timeout.mjs`, antes de matar el árbol, lista sus procesos vivos.
+- CI: `actions/checkout@v7`, `actions/setup-node@v7`, `actions/upload-artifact@v7` y `pnpm/action-setup@v6`, todas con Node 24.
+- ADR-001, ACEPTADA (decisión del mantenedor).
+
+**Probado.**
+- `pnpm test:rapido`: 108/108. `cargo test`: 17/17.
+- Memoria con los argumentos de `test:memoria`:
+  - **pc** pasa: picos de 410, 398 y 399 MB, reposo a 60 s de 310 MB, ningún cuadro de más de 50 ms;
+  - **mac** falla: picos de 821–890 MB y reposo de 612–630 MB, y abierta ya ocupa 512 MB.
+  En reposo solo quedan los lienzos visibles (59 MB): el resto es del compositor de WebView2.
+
+**Queda abierto.**
+- RNF-03 en la configuración mac. Decide el mantenedor.
+
 ## 2026-12-04 — H1, tramo 1: correcciones (camino de los píxeles, tope, medida de memoria, CA20)
 
 **Hecho.**
@@ -7,7 +40,7 @@
 - Tope de la base (CA4, `tasks.md`): 8 MP y 4.096 px de lado. Ajustar al ancho (hasta 150 %) no lo alcanza con `devicePixelRatio` de hasta 2 en A4 ni en Carta.
 - Medida de memoria fuera de la suite: `pnpm test:memoria` (solo Windows). Tres recorridos (ida, vuelta e ida); falla si algún pico llega a 700 MB, si el reposo a 60 s llega a 400 MB o si el pico del tercero supera al del segundo en más de un 5 %. Sale la regla del 10 %. El paso «escritorio» de `pnpm test` queda en `desktop-checks.mjs --write`. AGENTS.md: línea de la suite y `pnpm test:memoria` al cerrar cada funcionalidad.
 - CA20, recortes de Playwright: `devicePixelRatio` 1,5 en los tres navegadores y 1 y 2 solo en Chromium; el recorrido del PDF de 1.005 páginas entero en Chromium y las primeras 200 páginas en Firefox y WebKit; workers según la memoria libre (uno por GB, hasta los núcleos físicos).
-- CI: el job de Playwright corre en `mcr.microsoft.com/playwright` con la versión de `@playwright/test`, sin instalar navegadores.
+- CI: el job de Playwright corre en `mcr.microsoft.com/playwright` con la versión de `@playwright/test`, sin instalar navegadores, y con `--init` (commit 301636a): sin un PID 1 que recoja los huérfanos, los procesos que mata `with-timeout` se quedaban zombis en el contenedor y su test fallaba. El job pasa de 43 min a 2 min 11 s.
 - `rust-version = "1.98"`, la de `rust-toolchain.toml`.
 - Herramientas: `measure-desktop.mjs` anota la fluidez de cada recorrido (cuadros, tareas largas, tiempo de las llamadas de píxeles) y admite `--scale` (escala forzada en la WebView2) y `--window` (tamaño de la ventana en píxeles físicos).
 

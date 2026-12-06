@@ -2,20 +2,25 @@
 //   node tools/measure-desktop.mjs [--mode release|dev] [--phase all|performance|write]
 //                                  [--pdf RUTA] [--dump] [--output .arnes/h0-desktop-<mode>.json]
 //                                  [--exe RUTA] [--sharpest] [--scale N] [--window ANCHOxALTO]
+//                                  [--pages N]
 // release: src-tauri/target/release/pdefinitive.exe (antes: `pnpm tauri build --no-bundle`), u otro
 // ejecutable con --exe.
 // dev: `pnpm tauri dev` con el PDF como argumento de la app (solo la fase de rendimiento).
 // Fase de rendimiento, «performance» (`pnpm test:memoria`; CA1, CA2; RNF-03): abre el PDF por
 //   argumento («Abrir con») donde Windows abra la ventana; con --sharpest la lleva a la pantalla de
 //   mayor escala, con --scale fuerza esa escala (devicePixelRatio) en la WebView2 y con --window
-//   redimensiona la ventana (píxeles físicos) en cuanto aparece. Mide la primera
-//   página y recorre el documento entero tres veces: ida (hacia abajo), vuelta e ida, contando las
-//   páginas del DOM y la fluidez de cada recorrido (cuadros, tareas largas y tiempo en las llamadas
-//   de píxeles del lienzo). Suma los Private Bytes del árbol de procesos (la app y sus WebView2):
-//   abierto, cada 2 s durante los recorridos y en reposo a 20 s y 60 s del último desplazamiento.
-//   RNF-03 falla si algún pico llega a 700 MB, si el reposo a 60 s llega a 400 MB o si el pico del
-//   tercer recorrido supera al del segundo en más de un 5 % (la memoria crece al repetir). Sin
-//   corpus/ (y sin --pdf) la fase se salta, como los tests del corpus.
+//   redimensiona la ventana en cuanto aparece (área de cliente en píxeles físicos, aunque no quepa en
+//   la pantalla). Mide la primera página y recorre el documento tres veces: ida (hacia abajo), vuelta
+//   e ida, entero o, con --pages N, hasta la página N. Cuenta las páginas del DOM, la fluidez de cada
+//   recorrido (cuadros, tareas largas y tiempo en las llamadas de píxeles del lienzo) y cuánto tarda
+//   en verse nítido lo visible al parar. Suma los Private Bytes del árbol de procesos (la app y sus
+//   WebView2): abierto, cada 2 s durante los recorridos y en reposo a 20 s y 60 s del último
+//   desplazamiento. RNF-03 falla si algún pico llega a 700 MB, si el reposo a 60 s llega a 400 MB o
+//   si el pico del tercer recorrido supera al del segundo en más de un 5 % (la memoria crece al
+//   repetir). Por la resolución de cada página (tasks.md, «Pintado a zum alto»), falla además si al
+//   parar lo visible tarda más de 200 ms en estar a resolución completa, si en reposo la tiene alguna
+//   página que no se ve o si, desplazándose a velocidad normal, se ve una página sin ella. Sin corpus/
+//   (y sin --pdf) la fase se salta, como los tests del corpus.
 //   Con --dump, además, qué asignadores de Chromium retienen la memoria.
 // Fase de escritura, «write» (CA3, CA5): abre una copia del fixture en un temporal, la recorre, la
 //   anota y la guarda por la ruta de la app (Platform → IPC → escritura atómica en Rust). Comprueba
@@ -70,10 +75,15 @@ const PEAK_MAX_MB = 700;
 const MAX_THIRD_PASS_GROWTH = 0.05;
 const scale = option('--scale');
 const browserArgs = scale ? [`--force-device-scale-factor=${scale}`] : [];
-// --window ANCHOxALTO: tamaño de la ventana en píxeles físicos. Ajustando al ancho, el mapa de bits de
-// cada página mide en píxeles lo que el ancho de la ventana, sea cual sea la escala: así se llega al
-// tope de la base (p. ej., 1920x1020 con --scale 2: un A4 a 150 %, 4,5 MP).
+// --window ANCHOxALTO: área de cliente de la ventana en píxeles físicos (la referencia de Mac,
+// 2880x1800 con --scale 2: 1.440 × 900 px CSS, donde una Carta a 150 % mide 2.448 × 3.168 px).
 const windowSize = option('--window')?.split('x').map(Number);
+// --pages N: cada recorrido llega hasta la página N, no hasta el final.
+const pagesLimit = option('--pages') ? Number(option('--pages')) : null;
+// Resolución de cada página (tasks.md, «Pintado a zum alto»).
+const SHARP_MAX_MS = 200;
+const NORMAL_SPEED_PX_S = 1200; // desplazamiento a velocidad normal, en px CSS por segundo
+const NORMAL_SCROLL_S = 10;
 // Lo mismo que el CA3 de la web (tests/e2e/annotate.spec.ts): espacio de usuario PDF de la página 1.
 const RECT = { left: 72, bottom: 715, right: 330, top: 770 };
 const YELLOW = { r: 255, g: 220, b: 0, opacity: 0.5 };
@@ -277,63 +287,140 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
   result.memory_open = sample();
   const sampler = setInterval(sample, 2000);
 
-  // Un recorrido del documento entero, hacia abajo (ida) o hacia arriba (vuelta), contando las
-  // páginas del DOM. Termina cuando la página del extremo está pintada.
+  // Un recorrido hacia abajo (ida), hasta el final o hasta que se vea la página `pagesLimit`, o hacia
+  // arriba (vuelta), hasta el principio, contando las páginas del DOM. Termina cuando lo visible está
+  // a resolución completa, y anota cuánto tardó desde que paró el desplazamiento.
   const scrollThrough = async (direction) => {
     const t0 = Date.now();
-    const pass = await page.evaluate(async (direction) => {
-      const f = window.__fluency;
-      Object.assign(f, { longTasks: [], pixelMs: 0, pixelCalls: 0, pixelMaxMs: 0 });
-      let max = document.querySelectorAll('[data-page]').length;
-      const observer = new MutationObserver(() => {
-        max = Math.max(max, document.querySelectorAll('[data-page]').length);
-      });
-      observer.observe(document.body, { childList: true, subtree: true });
-      const viewer = document.querySelector('.viewer');
-      // Fluidez: duración de cada cuadro durante el recorrido.
-      const frames = [];
-      let last = performance.now();
-      const frame = () =>
-        new Promise((r) =>
-          requestAnimationFrame((t) => {
-            frames.push(t - last);
-            last = t;
-            r();
-          }),
-        );
-      const remaining = () =>
-        direction === 'down'
-          ? viewer.scrollTop + viewer.clientHeight < viewer.scrollHeight - 1
-          : viewer.scrollTop > 0;
-      let steps = 0;
-      while (remaining()) {
-        viewer.scrollTop += (direction === 'down' ? 0.9 : -0.9) * viewer.clientHeight;
-        await frame();
-        await frame();
-        steps++;
-      }
-      observer.disconnect();
-      frames.sort((a, b) => a - b);
-      return {
-        direction,
-        steps,
-        max,
-        frame_p95_ms: Math.round((frames[Math.floor(frames.length * 0.95)] ?? 0) * 10) / 10,
-        frame_max_ms: Math.round(frames.at(-1) ?? 0),
-        frames_over_50ms: frames.filter((d) => d > 50).length,
-        long_tasks: f.longTasks.length,
-        long_tasks_ms: Math.round(f.longTasks.reduce((a, b) => a + b, 0)),
-        pixel_calls: f.pixelCalls,
-        pixel_ms: Math.round(f.pixelMs),
-        pixel_max_ms: Math.round(f.pixelMaxMs * 10) / 10,
-      };
-    }, direction);
-    const end = Date.now();
-    const pages = page.locator('[data-page]');
-    const edge = await (direction === 'down' ? pages.last() : pages.first()).getAttribute('data-page');
-    await page.locator(`[data-page="${edge}"][data-state="painted"]`).waitFor({ timeout: 30_000 });
-    return { ...pass, edge_page: Number(edge), seconds: (end - t0) / 1000, end };
+    const pass = await page.evaluate(
+      async ({ direction, limit }) => {
+        const f = window.__fluency;
+        Object.assign(f, { longTasks: [], pixelMs: 0, pixelCalls: 0, pixelMaxMs: 0 });
+        let max = document.querySelectorAll('[data-page]').length;
+        const observer = new MutationObserver(() => {
+          max = Math.max(max, document.querySelectorAll('[data-page]').length);
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        const viewer = document.querySelector('.viewer');
+        // Fluidez: duración de cada cuadro durante el recorrido.
+        const frames = [];
+        let last = performance.now();
+        const frame = () =>
+          new Promise((r) =>
+            requestAnimationFrame((t) => {
+              frames.push(t - last);
+              last = t;
+              r();
+            }),
+          );
+        const shown = (n) => {
+          const p = document.querySelector(`[data-page="${n}"]`);
+          return !!p && p.offsetTop < viewer.scrollTop + viewer.clientHeight;
+        };
+        const remaining = () =>
+          direction === 'down'
+            ? viewer.scrollTop + viewer.clientHeight < viewer.scrollHeight - 1 && !(limit && shown(limit))
+            : viewer.scrollTop > 0;
+        let steps = 0;
+        const start = performance.now();
+        while (remaining()) {
+          viewer.scrollTop += (direction === 'down' ? 0.9 : -0.9) * viewer.clientHeight;
+          await frame();
+          await frame();
+          steps++;
+        }
+        observer.disconnect();
+        const stop = performance.now();
+        // Nítido: toda página visible pintada a resolución completa.
+        const sharp = () => {
+          const v = viewer.getBoundingClientRect();
+          const seen = [...document.querySelectorAll('[data-page]')].filter((p) => {
+            const r = p.getBoundingClientRect();
+            return r.bottom > v.top && r.top < v.bottom;
+          });
+          return (
+            seen.length > 0 &&
+            seen.every((p) => p.dataset.resolution === 'full' && p.dataset.state === 'painted')
+          );
+        };
+        while (!sharp() && performance.now() - stop < 30_000)
+          await new Promise((r) => requestAnimationFrame(r));
+        frames.sort((a, b) => a - b);
+        return {
+          direction,
+          steps,
+          last_page: Number(
+            [...document.querySelectorAll('[data-page]')].at(-1)?.getAttribute('data-page') ?? 0,
+          ),
+          scroll_ms: Math.round(stop - start),
+          sharp_after_stop_ms: sharp() ? Math.round(performance.now() - stop) : null,
+          max,
+          frame_p95_ms: Math.round((frames[Math.floor(frames.length * 0.95)] ?? 0) * 10) / 10,
+          frame_max_ms: Math.round(frames.at(-1) ?? 0),
+          frames_over_50ms: frames.filter((d) => d > 50).length,
+          long_tasks: f.longTasks.length,
+          long_tasks_ms: Math.round(f.longTasks.reduce((a, b) => a + b, 0)),
+          pixel_calls: f.pixelCalls,
+          pixel_ms: Math.round(f.pixelMs),
+          pixel_max_ms: Math.round(f.pixelMaxMs * 10) / 10,
+        };
+      },
+      { direction, limit: pagesLimit },
+    );
+    // Fin del desplazamiento, para contar el reposo.
+    const end = t0 + pass.scroll_ms;
+    return { ...pass, seconds: (end - t0) / 1000, end };
   };
+
+  // Páginas montadas que guardan el lienzo a resolución completa, y cuáles de ellas se ven.
+  const resolutionNow = () =>
+    page.evaluate(() => {
+      const v = document.querySelector('.viewer').getBoundingClientRect();
+      const pages = [...document.querySelectorAll('[data-page]')].map((p) => {
+        const r = p.getBoundingClientRect();
+        return { full: p.dataset.resolution === 'full', seen: r.bottom > v.top && r.top < v.bottom };
+      });
+      return {
+        mounted: pages.length,
+        visible: pages.filter((p) => p.seen).length,
+        full: pages.filter((p) => p.full).length,
+        full_not_visible: pages.filter((p) => p.full && !p.seen).length,
+      };
+    });
+
+  // A velocidad normal (NORMAL_SPEED_PX_S, hacia arriba): cuadros en los que se ve alguna página sin
+  // la resolución completa. Los del primer medio segundo van aparte: en reposo solo queda lo visible
+  // y la página que entra primero puede no llegar a tiempo.
+  const normalScroll = () =>
+    page.evaluate(
+      async ({ speed, seconds }) => {
+        const viewer = document.querySelector('.viewer');
+        const unsharp = () => {
+          const v = viewer.getBoundingClientRect();
+          return [...document.querySelectorAll('[data-page]')].some((p) => {
+            const r = p.getBoundingClientRect();
+            const seen = r.bottom > v.top && r.top < v.bottom;
+            return seen && (p.dataset.resolution !== 'full' || p.dataset.state !== 'painted');
+          });
+        };
+        const start = performance.now();
+        let last = start;
+        const from = viewer.scrollTop;
+        let top = from;
+        const counts = { frames: 0, unsharp_frames: 0, unsharp_frames_first_500ms: 0, px: 0 };
+        while (performance.now() - start < seconds * 1000 && top > 0) {
+          const t = await new Promise((r) => requestAnimationFrame(r));
+          top = Math.max(0, top - (speed * (t - last)) / 1000);
+          last = t;
+          viewer.scrollTop = top;
+          counts.frames++;
+          if (unsharp()) counts[t - start < 500 ? 'unsharp_frames_first_500ms' : 'unsharp_frames']++;
+        }
+        counts.px = Math.round(from - viewer.scrollTop);
+        return counts;
+      },
+      { speed: NORMAL_SPEED_PX_S, seconds: NORMAL_SCROLL_S },
+    );
 
   // Tres recorridos: ida, vuelta e ida. El tercero repite el sentido del primero con la memoria ya
   // caliente; si supera al segundo, la memoria crece al repetir.
@@ -353,6 +440,7 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
   const waitUntil = (s) => sleep(Math.max(0, lastEnd + s * 1000 - Date.now()));
   await waitUntil(20);
   result.memory_rest_20s = sample();
+  result.resolution_at_rest = await resolutionNow();
   await waitUntil(60);
   result.memory_rest_60s = sample();
   clearInterval(sampler);
@@ -360,6 +448,8 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
   result.js_heap_mb = await page.evaluate(() =>
     Math.round((performance.memory?.usedJSHeapSize ?? 0) / 1048576),
   );
+  // Después de las medidas de memoria, para no tocarlas.
+  result.normal_scroll = await normalScroll();
 
   result.scroll = passes.map(({ end: _end, ...rest }) => rest);
   const peak = (...segments) =>
@@ -385,6 +475,14 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
     third_pass_ok: growth <= MAX_THIRD_PASS_GROWTH,
   };
   result.rnf03_memory_ok = result.rnf03.rest_ok && result.rnf03.peak_ok && result.rnf03.third_pass_ok;
+  // Resolución de cada página (tasks.md, «Pintado a zum alto»).
+  const sharpMs = passes.map((p) => p.sharp_after_stop_ms);
+  result.resolution = {
+    sharp_after_stop_ms: sharpMs,
+    sharp_ok: sharpMs.every((ms) => ms !== null && ms <= SHARP_MAX_MS),
+    at_rest_ok: result.resolution_at_rest.full_not_visible === 0,
+    normal_scroll_ok: result.normal_scroll.unsharp_frames === 0,
+  };
 }
 
 async function writePhase() {
@@ -597,9 +695,17 @@ if (perf?.rnf03) {
       `reposo 20 s ${perf.memory_rest_20s.mb} · reposo 60 s ${r.rest_60s_mb} · ` +
       `GPU en el pico ${perf.memory_peak.breakdown['gpu-process'] ?? '-'}`,
   );
+  const z = perf.resolution_at_rest;
+  const n = perf.normal_scroll;
+  console.log(
+    `Resolución: nítido al parar ${perf.resolution.sharp_after_stop_ms.join(' / ')} ms · en reposo, ` +
+      `${z.full} a resolución completa de ${z.mounted} montadas (${z.visible} visibles) · a ` +
+      `${NORMAL_SPEED_PX_S} px/s, ${n.unsharp_frames} cuadros con una página visible sin ella ` +
+      `(${n.unsharp_frames_first_500ms} en el primer medio segundo) de ${n.frames}`,
+  );
   for (const [i, p] of perf.scroll.entries()) {
     console.log(
-      `Recorrido ${i + 1} (${p.direction === 'down' ? 'ida' : 'vuelta'}, ${p.seconds} s): cuadro p95 ` +
+      `Recorrido ${i + 1} (${p.direction === 'down' ? 'ida' : 'vuelta'}, hasta la ${p.last_page}, ${p.seconds} s): cuadro p95 ` +
         `${p.frame_p95_ms} ms, máximo ${p.frame_max_ms} ms, ${p.frames_over_50ms} de más de 50 ms · ` +
         `${p.long_tasks} tareas largas (${p.long_tasks_ms} ms) · píxeles en el hilo principal ` +
         `${p.pixel_ms} ms en ${p.pixel_calls} llamadas (máx. ${p.pixel_max_ms} ms)`,
@@ -613,6 +719,11 @@ const failures = [
   perf?.rnf03 &&
     !perf.rnf03.third_pass_ok &&
     `RNF-03 (pico del tercer recorrido > pico del segundo + ${MAX_THIRD_PASS_GROWTH * 100} %)`,
+  perf?.resolution && !perf.resolution.sharp_ok && `resolución (nítido al parar > ${SHARP_MAX_MS} ms)`,
+  perf?.resolution && !perf.resolution.at_rest_ok && 'resolución (en reposo, completa fuera de la vista)',
+  perf?.resolution &&
+    !perf.resolution.normal_scroll_ok &&
+    `resolución (a ${NORMAL_SPEED_PX_S} px/s se ve una página sin la resolución completa)`,
   result.write && !result.write.ca3_ok && 'CA3 (escritura)',
   result.write && !result.write.ca5_ok && 'CA5 (red)',
   result.write && !result.write.data_folder?.ok && 'carpeta de datos (identifier de tauri.conf.json)',

@@ -157,10 +157,18 @@ public static class PdWin {
   [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr h, int type, out uint x, out uint y);
   [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
   // Posición y tamaño en píxeles físicos (sin la virtualización de DPI de PowerShell).
   public static bool Place(IntPtr h, int x, int y, int cx, int cy) {
     SetThreadDpiAwarenessContext(new IntPtr(-4));
     return SetWindowPos(h, IntPtr.Zero, x, y, cx, cy, 0x14);
+  }
+  // Lo mismo, pero cw × ch es el área de cliente (la WebView2, sin marco ni barra de título).
+  public static bool PlaceClient(IntPtr h, int x, int y, int cw, int ch) {
+    SetThreadDpiAwarenessContext(new IntPtr(-4));
+    RECT w, c; GetWindowRect(h, out w); GetClientRect(h, out c);
+    return SetWindowPos(h, IntPtr.Zero, x, y, cw + (w.R - w.L) - (c.R - c.L), ch + (w.B - w.T) - (c.B - c.T), 0x14);
   }
   public static string Monitors() {
     SetThreadDpiAwarenessContext(new IntPtr(-4));
@@ -195,7 +203,8 @@ export function sharpestMonitor() {
 
 // Espera a que el proceso tenga ventana (hasta 30 s) y la lleva a la pantalla. SWP_NOSIZE |
 // SWP_NOZORDER | SWP_NOACTIVATE: el sistema ajusta el tamaño físico al cambiar de DPI. Con `size`
-// ({ width, height } en píxeles físicos), además la redimensiona (sin SWP_NOSIZE).
+// ({ width, height } en píxeles físicos del área de cliente), además la redimensiona (sin
+// SWP_NOSIZE).
 const moveScript = (pid, target, size) => `${WIN32}
 $deadline = (Get-Date).AddSeconds(30)
 do {
@@ -207,13 +216,14 @@ do {
 if ($h -eq [IntPtr]::Zero) { exit 1 }
 ${
   size
-    ? `[PdWin]::Place($h, ${target.left}, ${target.top}, ${size.width}, ${size.height}) | Out-Null`
+    ? `[PdWin]::PlaceClient($h, ${target.left}, ${target.top}, ${size.width}, ${size.height}) | Out-Null`
     : `[PdWin]::SetWindowPos($h, [IntPtr]::Zero, ${target.left + 40}, ${target.top + 40}, 0, 0, 0x15) | Out-Null`
 }`;
 
 /**
- * Redimensiona la ventana de la app en cuanto aparece, en la esquina de la pantalla principal, a
- * `width` × `height` píxeles físicos. Se resuelve con true si pudo.
+ * Redimensiona la ventana de la app en cuanto aparece, en la esquina de la pantalla principal, para
+ * que su área de cliente mida `width` × `height` píxeles físicos (aunque no quepa en la pantalla).
+ * Se resuelve con true si pudo.
  */
 export function resizeWindow(pid, size) {
   const target = monitors()[0];

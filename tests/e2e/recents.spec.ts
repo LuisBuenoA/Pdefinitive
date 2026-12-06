@@ -81,7 +81,7 @@ test('CA12: in a narrow window (zoom follows the width) the position survives re
   page,
   tmp,
 }) => {
-  // Por debajo de ~924 px, «ajustar al ancho» no llega al tope del 150 %: el alto de las páginas
+  // Por debajo de ~1.240 px, «ajustar al ancho» no llega al tope del 150 %: el alto de las páginas
   // depende del ancho, y la barra de desplazamiento que aparece al abrir ya lo cambia.
   await page.setViewportSize({ width: 700, height: 700 });
   const file = fixtureCopy(tmp, 'varias-paginas.pdf');

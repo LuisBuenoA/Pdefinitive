@@ -2,7 +2,17 @@
   import { onMount, tick } from 'svelte';
   import type { DocumentId, Engine, Size } from '../../engine/engine';
   import { t } from '../i18n/i18n.svelte';
-  import { computeLayout, mountedPages, positionAt, scrollTopFor, type Layout } from './layout';
+  import {
+    REST_MS,
+    computeLayout,
+    lowScale,
+    mountedPages,
+    positionAt,
+    resolutionFor,
+    scrollTopFor,
+    visiblePages,
+    type Layout,
+  } from './layout';
   import Page from './Page.svelte';
   import { currentPixelRatio, watchPixelRatio } from './pixelRatio';
 
@@ -45,6 +55,13 @@
     const r = mountedPages(layout, scrollTop, height);
     return r ? Array.from({ length: r.end - r.start + 1 }, (_, k) => r.start + k) : [];
   });
+
+  // Resolución de cada página (tasks.md, «Pintado a zum alto»): se desplaza mientras llegan `scroll`
+  // y hasta REST_MS después; el sentido es el del último cambio.
+  let scrolling = $state(false);
+  let direction = $state<1 | -1>(1);
+  let restTimer: ReturnType<typeof setTimeout> | undefined;
+  const visible = $derived(visiblePages(layout, scrollTop, height));
 
   /** Ya se conoce el ancho y se aplicó (o se pidió) la posición inicial. */
   let started = false;
@@ -93,6 +110,7 @@
     return () => {
       destroyed = true;
       stopWatching();
+      clearTimeout(restTimer);
     };
   });
 
@@ -104,7 +122,12 @@
       // Desmontada entre el `scroll` y este fotograma (cambio de pestaña): fuera del DOM,
       // `scrollTop` vale 0 y pisaría la posición de la pestaña que se deja.
       if (destroyed || !container.isConnected) return;
-      scrollTop = container.scrollTop;
+      const top = container.scrollTop;
+      if (top !== scrollTop) direction = top > scrollTop ? 1 : -1;
+      scrollTop = top;
+      scrolling = true;
+      clearTimeout(restTimer);
+      restTimer = setTimeout(() => (scrolling = false), REST_MS);
       if (pending || !started) return; // la vista va a otra posición: esta no cuenta
       anchor = positionAt(layout, scrollTop);
       onposition?.(anchor);
@@ -135,6 +158,8 @@
         width={layout.widths[index]}
         height={layout.heights[index]}
         scale={layout.renderScales[index]}
+        lowScale={lowScale(sizes[index], layout.renderScales[index])}
+        resolution={visible ? resolutionFor(index, visible, scrolling, direction) : 'none'}
         {onpainted}
       />
     {/each}

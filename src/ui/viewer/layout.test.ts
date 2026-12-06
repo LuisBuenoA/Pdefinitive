@@ -2,20 +2,54 @@ import { describe, expect, test } from 'vitest';
 import { bitmapSize } from '../../engine/engine';
 import {
   GAP,
+  LOW_RES_PIXELS,
   MARGIN,
   MAX_BASE_PIXELS,
   MAX_BASE_SIDE,
   MAX_PAGES_IN_DOM,
   MAX_SCALE,
   computeLayout,
+  lowScale,
   mountedPages,
   positionAt,
+  resolutionFor,
   scrollTopFor,
+  visiblePages,
 } from './layout';
 
 const letter = { width: 612, height: 792 };
 const a4 = { width: 595.276, height: 841.89 };
 const thousand = Array.from({ length: 1005 }, () => letter);
+
+describe('resolution of each mounted page (tasks.md, «Pintado a zum alto»)', () => {
+  const l = computeLayout(thousand, 1085, 2);
+  const pageHeight = l.heights[0];
+
+  test('the visible pages are the ones that cross the view', () => {
+    const middleOf5 = l.tops[4] + pageHeight / 2 - 300;
+    expect(visiblePages(l, middleOf5, 600)).toEqual({ first: 4, last: 4 });
+    expect(visiblePages(l, l.tops[4] + pageHeight - 100, 600)).toEqual({ first: 4, last: 5 });
+    expect(visiblePages(l, 0, 0)).toBeNull();
+  });
+
+  test('full resolution only for the visible pages and, while scrolling, the next in the scroll direction', () => {
+    const visible = { first: 4, last: 5 };
+    const at = (scrolling: boolean, direction: 1 | -1) =>
+      [3, 4, 5, 6].map((i) => resolutionFor(i, visible, scrolling, direction));
+    expect(at(true, 1)).toEqual(['low', 'full', 'full', 'full']);
+    expect(at(true, -1)).toEqual(['full', 'full', 'full', 'low']);
+    // En reposo, todo menos lo visible se libera.
+    expect(at(false, 1)).toEqual(['none', 'full', 'full', 'none']);
+  });
+
+  test('low resolution is at most 1 MP, and never above the full one', () => {
+    const full = l.renderScales[0]; // Carta a 150 % con devicePixelRatio 2
+    const low = bitmapSize(letter, lowScale(letter, full));
+    expect(low.width * low.height).toBeLessThanOrEqual(LOW_RES_PIXELS);
+    expect(low.width * low.height).toBeGreaterThan(LOW_RES_PIXELS * 0.99);
+    expect(lowScale({ width: 100, height: 100 }, 1)).toBe(1); // ya pequeña: se queda
+  });
+});
 
 describe('device pixels (CA4)', () => {
   const onGrid = (css: number, dpr: number) => Math.abs(css * dpr - Math.round(css * dpr)) < 1e-6;
@@ -57,20 +91,28 @@ describe('device pixels (CA4)', () => {
         expect(l.renderScales[0]).toBe(MAX_SCALE * dpr);
       }
     }
-    // Lo más grande: A4 a 150 % con devicePixelRatio 2, 1.786 × 2.526 px (4,5 MP).
-    const b = bitmapSize(a4, computeLayout([a4], 4000, 2).renderScales[0]);
-    expect(b).toEqual({ width: 1786, height: 2526 });
+    // 150 % es 2 px CSS por punto (100 % = 4/3). Lo más grande: A4 a 150 % con devicePixelRatio 2,
+    // 4 px por punto, 2.381 × 3.368 px (8,02 MP); una Carta, 2.448 × 3.168 px (7,76 MP).
+    expect(MAX_SCALE).toBe((150 / 100) * (4 / 3));
+    expect(bitmapSize(a4, computeLayout([a4], 4000, 2).renderScales[0])).toEqual({
+      width: 2381,
+      height: 3368,
+    });
+    expect(bitmapSize(letter, computeLayout([letter], 4000, 2).renderScales[0])).toEqual({
+      width: 2448,
+      height: 3168,
+    });
   });
 
-  test('the base bitmap is capped at 8 MP and 4,096 px per side (T-20); the box still follows the zoom', () => {
-    // Carta a 150 % con devicePixelRatio 4: 3.672 × 4.752 px (17,4 MP) sin tope.
+  test('the base bitmap is capped at 8.5 MP and 4,096 px per side (T-20); the box still follows the zoom', () => {
+    // Carta a 150 % con devicePixelRatio 4: 4.896 × 6.336 px (31 MP) sin tope.
     const l = computeLayout([letter], 4000, 4);
     expect(l.scale).toBe(MAX_SCALE);
-    expect(Math.round(l.widths[0] * 4)).toBe(3672);
+    expect(Math.round(l.widths[0] * 4)).toBe(4896);
     const b = bitmapSize(letter, l.renderScales[0]);
     expect(b.width * b.height).toBeLessThanOrEqual(MAX_BASE_PIXELS);
     expect(Math.max(b.width, b.height)).toBeLessThanOrEqual(MAX_BASE_SIDE);
-    expect(l.renderScales[0]).toBeGreaterThan(4); // justo en el tope: √(8 MP / (612 × 792)) ≈ 4,06
+    expect(l.renderScales[0]).toBeGreaterThan(4.18); // justo en el tope: √(8,5 MP / (612 × 792)) ≈ 4,19
     // Una tira muy alta: manda el lado.
     const strip = { width: 200, height: 5000 };
     const s = computeLayout([strip], 4000, 1).renderScales[0];

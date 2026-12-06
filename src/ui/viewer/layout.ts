@@ -11,14 +11,27 @@ import { bitmapSize, type Size } from '../../engine/engine';
 
 export const MARGIN = 16; // px alrededor del documento
 export const GAP = 12; // px entre páginas
-export const MAX_SCALE = 1.5; // px CSS por punto PDF (sin zum todavía: llega con F-02)
+// Ajustar al ancho, sin pasar del 150 % (spec): 100 % = 4/3 px CSS por punto, así que 2 px por punto.
+// El resto del zum llega con F-02.
+export const MAX_SCALE = 2;
 export const MAX_PAGES_IN_DOM = 10;
 export const RESERVE_PAGES = 1; // por cada lado de las visibles
 // Tope del mapa de bits de cada página (tasks.md, «Pintado a zum alto»). Ajustar al ancho (hasta
-// 150 %) no lo alcanza con devicePixelRatio de hasta 2 en A4 ni en Carta (4,5 MP como mucho). Por
-// encima, la página se ve ampliada; las teselas nítidas llegan con T-20.
-export const MAX_BASE_PIXELS = 8_000_000;
+// 150 %) no lo alcanza con devicePixelRatio de hasta 2 en A4 ni en Carta: lo más grande, un A4 a
+// 150 % con devicePixelRatio 2, mide 2.381 × 3.368 px (8,02 MP). Por encima, la página se ve
+// ampliada; las teselas nítidas llegan con T-20.
+export const MAX_BASE_PIXELS = 8_500_000;
 export const MAX_BASE_SIDE = 4096;
+// Resolución (tasks.md, «Pintado a zum alto»; RNF-03): las páginas montadas que no se ven ni van a
+// verse enseguida bajan a como mucho 1 MP mientras se desplaza, y en reposo se liberan.
+export const LOW_RES_PIXELS = 1_000_000;
+export const REST_MS = 1000; // sin desplazamiento durante este tiempo, la vista está en reposo
+
+/**
+ * Lo que guarda el lienzo de una página: la resolución completa (hasta el tope), la baja (como mucho
+ * `LOW_RES_PIXELS`) o nada.
+ */
+export type Resolution = 'full' | 'low' | 'none';
 
 export interface Layout {
   scale: number; // px CSS por punto (el zum)
@@ -34,16 +47,20 @@ export interface Layout {
 }
 
 /** Escala de pintado que no pasa del tope de la base, contada con el redondeo del motor. */
-export function cappedScale(size: Size, scale: number): number {
+export function cappedScale(size: Size, scale: number, maxPixels = MAX_BASE_PIXELS): number {
   let s = Math.min(
     scale,
     MAX_BASE_SIDE / Math.max(size.width, size.height),
-    Math.sqrt(MAX_BASE_PIXELS / (size.width * size.height)),
+    Math.sqrt(maxPixels / (size.width * size.height)),
   );
-  const over = (b: Size) =>
-    b.width * b.height > MAX_BASE_PIXELS || Math.max(b.width, b.height) > MAX_BASE_SIDE;
+  const over = (b: Size) => b.width * b.height > maxPixels || Math.max(b.width, b.height) > MAX_BASE_SIDE;
   while (s > 0 && over(bitmapSize(size, s))) s *= 0.999;
   return s;
+}
+
+/** Escala de la baja resolución: la de pintado, sin pasar de `LOW_RES_PIXELS`. */
+export function lowScale(size: Size, scale: number): number {
+  return cappedScale(size, scale, LOW_RES_PIXELS);
 }
 
 export function computeLayout(sizes: readonly Size[], availableWidth: number, dpr = 1): Layout {
@@ -114,6 +131,33 @@ export function scrollTopFor(l: Layout, position: { page: number; offset: number
   if (n === 0) return 0;
   const page = Math.min(n - 1, Math.max(0, Math.floor(position.page)));
   return l.tops[page] + position.offset * l.heights[page];
+}
+
+/** Índices (desde 0, inclusivos) de las páginas que se cortan con la vista. */
+export function visiblePages(
+  l: Layout,
+  scrollTop: number,
+  viewHeight: number,
+): { first: number; last: number } | null {
+  if (l.tops.length === 0 || l.scale <= 0 || viewHeight <= 0) return null;
+  const first = firstEndingAfter(l, scrollTop);
+  return { first, last: Math.max(first, lastStartingBefore(l, scrollTop + viewHeight)) };
+}
+
+/**
+ * Resolución que pide una página montada (tasks.md, «Pintado a zum alto»): completa si se ve y, al
+ * desplazarse, también la siguiente en el sentido del desplazamiento (precarga); baja para el resto
+ * mientras se desplaza; nada en reposo.
+ */
+export function resolutionFor(
+  index: number,
+  visible: { first: number; last: number },
+  scrolling: boolean,
+  direction: 1 | -1,
+): Resolution {
+  if (index >= visible.first && index <= visible.last) return 'full';
+  if (!scrolling) return 'none';
+  return index === (direction > 0 ? visible.last + 1 : visible.first - 1) ? 'full' : 'low';
 }
 
 /** Índices (desde 0, inclusivos) de las páginas que se montan en el DOM. */

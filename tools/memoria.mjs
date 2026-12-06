@@ -1,0 +1,79 @@
+// `pnpm test:memoria` (solo Windows; tasks.md, «Suite y medida»): la fase de rendimiento de
+// measure-desktop.mjs sobre el build de release, en dos configuraciones y con las mismas reglas
+// (RNF-03 y la resolución de cada página):
+//   - pc: la pantalla del PC, donde Windows abra la ventana; el PDF de 1.005 páginas entero;
+//   - mac: la referencia de Mac, escala 2 y 1.440 × 900 px CSS (2.880 × 1.800 de dispositivo, aunque
+//     no quepa en la pantalla); 300 páginas en cada recorrido.
+// Cada una con plazo (y su salida entera en .arnes/memoria-<nombre>.log). Todo, en 10 min como mucho.
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runWithTimeout } from './with-timeout.mjs';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const MAX_SECONDS = 600;
+const CONFIGS = [
+  { name: 'pc', seconds: 340, args: [] },
+  { name: 'mac', seconds: 260, args: ['--scale', '2', '--window', '2880x1800', '--pages', '300'] },
+];
+
+if (process.platform !== 'win32') throw new Error('test:memoria solo funciona en Windows (WebView2)');
+const start = Date.now();
+const rows = [];
+let failed = false;
+for (const config of CONFIGS) {
+  const json = join('.arnes', `memoria-${config.name}.json`);
+  const log = join('.arnes', `memoria-${config.name}.log`);
+  console.log(`▶ ${config.name} (plazo ${config.seconds} s) → ${log}`);
+  const t0 = Date.now();
+  const { code, timedOut } = await runWithTimeout({
+    seconds: config.seconds,
+    command: [
+      'node',
+      'tools/measure-desktop.mjs',
+      '--phase',
+      'performance',
+      '--output',
+      json,
+      ...config.args,
+    ],
+    output: log,
+    cwd: ROOT,
+  });
+  const s = Math.round((Date.now() - t0) / 1000);
+  // La salida de measure-desktop es solo su resumen (o el error).
+  console.log(readFileSync(join(ROOT, log), 'utf8').trimEnd().replace(/^/gm, '  '));
+  console.log(`  ${code === 0 ? 'OK' : timedOut ? 'PLAZO AGOTADO' : `FALLO (${code})`} en ${s} s`);
+  failed ||= code !== 0;
+  const perf = existsSync(join(ROOT, json))
+    ? JSON.parse(readFileSync(join(ROOT, json), 'utf8')).performance
+    : null;
+  rows.push({ name: config.name, s, perf: perf?.rnf03 ? perf : null });
+}
+
+// Una tabla para el reporte: memoria en MB; cuadros de más de 50 ms y tiempo hasta verse nítido al
+// parar, por recorrido.
+const total = Math.round((Date.now() - start) / 1000);
+console.log(`\nResumen (${total} s):`);
+for (const { name, s, perf } of rows) {
+  if (!perf) {
+    console.log(`  ${name}: sin medida (${s} s)`);
+    continue;
+  }
+  const r = perf.rnf03;
+  const atRest = perf.resolution_at_rest;
+  console.log(
+    `  ${name} (${s} s; devicePixelRatio ${perf.dpr}, vista ${perf.view}): abierto ${perf.memory_open.mb} · ` +
+      `picos ${r.peak_pass_mb.join(' / ')} · reposo 20 s ${perf.memory_rest_20s.mb} · reposo 60 s ${r.rest_60s_mb} · ` +
+      `GPU en el pico ${perf.memory_peak.breakdown['gpu-process'] ?? '-'} · ` +
+      `páginas en el DOM ≤ ${Math.max(...perf.scroll.map((p) => p.max))} · ` +
+      `a resolución completa en reposo ${atRest.full} (visibles ${atRest.visible}) · ` +
+      `cuadros > 50 ms ${perf.scroll.map((p) => p.frames_over_50ms).join(' / ')} · ` +
+      `nítido al parar ${perf.resolution.sharp_after_stop_ms.join(' / ')} ms`,
+  );
+}
+if (total > MAX_SECONDS) {
+  console.error(`FALLO: test:memoria tardó ${total} s (máximo ${MAX_SECONDS})`);
+  failed = true;
+}
+process.exitCode = failed ? 1 : 0;

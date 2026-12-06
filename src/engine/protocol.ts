@@ -87,7 +87,9 @@ export interface Operations {
   open: [{ data: ArrayBuffer; password?: string }, OpenDocument];
   fileId: [{ id: DocumentId }, string | null];
   pageSizes: [{ id: DocumentId }, Size[]];
-  render: [{ id: DocumentId; page: number; scale: number }, RenderedPage];
+  // `priority: 'low'`: se atiende cuando no queda ninguna otra petición en la cola (la baja
+  // resolución de las páginas que dejan de verse, tasks.md «Pintado a zum alto»).
+  render: [{ id: DocumentId; page: number; scale: number; priority?: 'low' }, RenderedPage];
   createHighlight: [{ id: DocumentId; page: number; rects: Rect[]; color: Color }, void];
   annotations: [{ id: DocumentId; page: number }, Annotation[]];
   save: [{ id: DocumentId; incremental: boolean }, ArrayBuffer];
@@ -101,6 +103,12 @@ export type WorkerRequest =
   | { type: 'cancel'; num: number }
   // Píxeles de una página ya pintada, de vuelta al Worker para reutilizarlos (ADR-007).
   | { type: 'recycle'; buffer: ArrayBuffer };
+
+/** Posición en la cola del Worker de la petición que se atiende ahora: la primera sin prioridad baja. */
+export function nextInQueue(queue: readonly { args: unknown }[]): number {
+  const i = queue.findIndex((q) => (q.args as { priority?: string } | undefined)?.priority !== 'low');
+  return i >= 0 ? i : 0;
+}
 
 export type WorkerResponse =
   | { type: 'ready' }

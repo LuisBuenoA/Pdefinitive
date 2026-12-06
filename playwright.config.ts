@@ -14,11 +14,16 @@ export default defineConfig({
   testDir: 'tests/e2e',
   outputDir: '.arnes/playwright',
   timeout: 180_000,
+  // Por debajo del plazo del paso en la suite (480 s, tools/suite.mjs): si la pasada se cuelga, el
+  // reporter de cuelgues lista los tests sin terminar antes de que la suite mate el árbol.
+  globalTimeout: 420_000,
   expect: { timeout: 10_000 },
   workers,
-  reporter: process.env.CI
-    ? [['list'], ['html', { open: 'never', outputFolder: 'playwright-report' }]]
-    : 'list',
+  reporter: [
+    ['list'],
+    ['./tools/playwright-hang-reporter.mjs'],
+    ...(process.env.CI ? [['html', { open: 'never', outputFolder: 'playwright-report' }] as const] : []),
+  ],
   use: {
     baseURL: 'http://localhost:4173',
     locale: 'es-ES',

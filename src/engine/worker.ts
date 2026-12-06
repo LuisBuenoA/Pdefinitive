@@ -8,6 +8,7 @@ import wasmUrl from '@embedpdf/pdfium/pdfium.wasm?url';
 import { Core } from './core';
 import {
   EngineError,
+  nextInQueue,
   type Operations,
   type SerializedError,
   type WorkerRequest,
@@ -92,7 +93,8 @@ async function execute(c: Core, p: OpRequest): Promise<[unknown, Transferable[]]
 }
 
 async function serveOne(): Promise<void> {
-  const p = queue.shift();
+  // Por orden de llegada, salvo las de prioridad baja, que esperan a que no quede otra.
+  const p = queue.length > 0 ? queue.splice(nextInQueue(queue), 1)[0] : undefined;
   try {
     if (!p || !core) return;
     try {

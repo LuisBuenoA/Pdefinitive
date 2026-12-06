@@ -82,11 +82,13 @@ test.describe('1,000-page PDF from the corpus', () => {
     const steps = await page.evaluate(async (last) => {
       const viewer = document.querySelector<HTMLElement>('.viewer')!;
       const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)));
+      // Hasta que la última página se vea: solo las visibles conservan el lienzo en reposo.
+      const shown = () => {
+        const p = document.querySelector<HTMLElement>(`[data-page="${last}"]`);
+        return !!p && p.offsetTop < viewer.scrollTop + viewer.clientHeight;
+      };
       let n = 0;
-      while (
-        !document.querySelector(`[data-page="${last}"]`) &&
-        viewer.scrollTop + viewer.clientHeight < viewer.scrollHeight - 1
-      ) {
+      while (!shown() && viewer.scrollTop + viewer.clientHeight < viewer.scrollHeight - 1) {
         viewer.scrollTop += viewer.clientHeight * 0.9;
         await frame();
         n++;
