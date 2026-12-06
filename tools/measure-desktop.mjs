@@ -1,5 +1,5 @@
 // Pruebas sobre la app de escritorio que corre. Solo Windows (WebView2, por CDP).
-//   node tools/measure-desktop.mjs [--mode release|dev] [--phase all|performance|write]
+//   node tools/measure-desktop.mjs [--mode release|dev] [--phase all|performance|write|empty]
 //                                  [--pdf RUTA] [--dump] [--output .arnes/h0-desktop-<mode>.json]
 //                                  [--exe RUTA] [--sharpest] [--scale N] [--window ANCHOxALTO]
 //                                  [--pages N]
@@ -22,6 +22,10 @@
 //   página que no se ve o si, desplazándose a velocidad normal, se ve una página sin ella. Sin corpus/
 //   (y sin --pdf) la fase se salta, como los tests del corpus.
 //   Con --dump, además, qué asignadores de Chromium retienen la memoria.
+// Fase sin documento, «empty» (solo con --phase empty): la app sin ningún documento abierto (la
+//   pantalla vacía), con --scale y --window como la de rendimiento. Private Bytes al aparecer y a 20 s
+//   y 60 s; con --dump, los asignadores a 60 s. Es lo que cuesta WebView2 de base con esa ventana:
+//   la referencia con la que comparar RNF-03.
 // Fase de escritura, «write» (CA3, CA5): abre una copia del fixture en un temporal, la recorre, la
 //   anota y la guarda por la ruta de la app (Platform → IPC → escritura atómica en Rust). Comprueba
 //   en disco el prefijo incremental y el Highlight con pdf.js, la reabre en la app y registra toda
@@ -50,6 +54,7 @@ import {
   PORT,
   ROOT,
   launch as launchApp,
+  memoryDump as dumpMemory,
   placeOnSharpestMonitor,
   processTree,
   resizeWindow,
@@ -75,8 +80,8 @@ const PEAK_MAX_MB = 700;
 const MAX_THIRD_PASS_GROWTH = 0.05;
 const scale = option('--scale');
 const browserArgs = scale ? [`--force-device-scale-factor=${scale}`] : [];
-// --window ANCHOxALTO: área de cliente de la ventana en píxeles físicos (la referencia de Mac,
-// 2880x1800 con --scale 2: 1.440 × 900 px CSS, donde una Carta a 150 % mide 2.448 × 3.168 px).
+// --window ANCHOxALTO: área de cliente de la ventana en píxeles físicos (alta densidad, 2880x1800
+// con --scale 2: 1.440 × 900 px CSS, donde una Carta a 150 % mide 2.448 × 3.168 px).
 const windowSize = option('--window')?.split('x').map(Number);
 // --pages N: cada recorrido llega hasta la página N, no hasta el final.
 const pagesLimit = option('--pages') ? Number(option('--pages')) : null;
@@ -122,61 +127,14 @@ function memory(root) {
   return { mb: mb(total), processes: processes.length, breakdown };
 }
 
-/**
- * Volcado `memory-infra` de Chromium por CDP: por proceso (GPU, renderer…), los asignadores de
- * primer y segundo nivel que más ocupan, en MB. Sirve para saber qué retiene la memoria.
- */
+/** Volcado `memory-infra` de la WebView2 (cdp.mjs, `memoryDump`). */
 async function memoryDump(browser) {
-  const cdp = await browser.newBrowserCDPSession();
-  const done = new Promise((r) => cdp.once('Tracing.tracingComplete', r));
-  await cdp.send('Tracing.start', {
-    transferMode: 'ReturnAsStream',
-    traceConfig: {
-      includedCategories: ['disabled-by-default-memory-infra'],
-      excludedCategories: ['*'],
-      memoryDumpConfig: { triggers: [] },
-    },
-  });
-  const { success } = await cdp.send('Tracing.requestMemoryDump', {
-    deterministic: true,
-    levelOfDetail: 'detailed',
-  });
-  await cdp.send('Tracing.end');
-  const { stream } = await done;
-  let text = '';
-  for (;;) {
-    const chunk = await cdp.send('IO.read', { handle: stream, size: 4 * 1048576 });
-    text += chunk.base64Encoded ? Buffer.from(chunk.data, 'base64').toString('utf8') : chunk.data;
-    if (chunk.eof) break;
+  const session = await browser.newBrowserCDPSession();
+  try {
+    return await dumpMemory(session);
+  } finally {
+    await session.detach();
   }
-  await cdp.send('IO.close', { handle: stream });
-  await cdp.detach();
-  const data = JSON.parse(text);
-  const events = Array.isArray(data) ? data : data.traceEvents;
-  const names = new Map();
-  for (const e of events) {
-    if (e.ph === 'M' && e.name === 'process_name') names.set(e.pid, e.args.name);
-  }
-  const mb = (hex) => Math.round(parseInt(hex, 16) / 1048576);
-  const byProcess = {};
-  for (const e of events) {
-    const allocators = e.ph === 'v' ? e.args?.dumps?.allocators : null;
-    if (!allocators) continue;
-    const summary = {};
-    for (const [path, a] of Object.entries(allocators)) {
-      const parts = path.split('/');
-      if (parts.length > 2 || /^global\//.test(path)) continue;
-      const size = a.attrs?.size?.value;
-      if (size && mb(size) > 0) summary[path] = mb(size);
-    }
-    const name = `${names.get(e.pid) ?? 'process'} (${e.pid})`;
-    byProcess[name] = Object.fromEntries(
-      Object.entries(summary)
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 14),
-    );
-  }
-  return { ok: success, by_process: byProcess };
 }
 
 // Recientes y ajustes de la app durante la medida: en un temporal, que se borra al terminar.
@@ -485,6 +443,42 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
   };
 }
 
+async function emptyPhase() {
+  const app = launchApp({ args: [], dataDir, mode, exe, browserArgs });
+  const placing = windowSize
+    ? resizeWindow(app.pid, { width: windowSize[0], height: windowSize[1] })
+    : Promise.resolve(null);
+  const result = {};
+  let browser;
+  try {
+    await waitForCdp(mode === 'release' ? 60_000 : 900_000);
+    browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
+    const page = browser
+      .contexts()
+      .flatMap((c) => c.pages())
+      .find((p) => APP_URL.test(p.url()));
+    if (!page) throw new Error('no se encontró la página de la app');
+    await page.locator('.empty button.primary').waitFor({ timeout: 60_000 });
+    await placing;
+    await sleep(1500); // ya redimensionada y repintada
+    const start = Date.now();
+    Object.assign(
+      result,
+      await page.evaluate(() => ({ dpr: devicePixelRatio, view: `${innerWidth}x${innerHeight}` })),
+    );
+    result.memory_shown = memory(app.pid);
+    await sleep(Math.max(0, start + 20_000 - Date.now()));
+    result.memory_20s = memory(app.pid);
+    await sleep(Math.max(0, start + 60_000 - Date.now()));
+    result.memory_60s = memory(app.pid);
+    if (args.includes('--dump')) result.dump_60s = await memoryDump(browser);
+  } finally {
+    await browser?.close().catch(() => {});
+    result.leftover_processes = await shutdown(app);
+  }
+  return result;
+}
+
 async function writePhase() {
   // Los tests nunca tocan fixtures/: copia en un temporal, con un nombre no ASCII (pasa por x-path).
   const tempDir = mkdtempSync(join(tmpdir(), 'pdefinitive-ca3-'));
@@ -668,8 +662,9 @@ async function writePhase() {
 if (process.platform !== 'win32') throw new Error('measure-desktop solo funciona en Windows (WebView2)');
 const result = { mode, phase, date: new Date().toISOString() };
 try {
-  if (phase !== 'write') result.performance = await performancePhase();
-  if (phase !== 'performance') {
+  if (phase === 'empty') result.empty = await emptyPhase();
+  else if (phase !== 'write') result.performance = await performancePhase();
+  if (phase !== 'performance' && phase !== 'empty') {
     if (mode !== 'release') throw new Error('la fase de escritura solo corre sobre el build de release');
     result.write = await writePhase();
   }
@@ -678,6 +673,14 @@ try {
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify(result, null, 2));
   console.log(`Detalle: ${output}`);
+}
+if (result.empty) {
+  const e = result.empty;
+  console.log(
+    `Sin documento (MB; devicePixelRatio ${e.dpr}, vista ${e.view}): al aparecer ${e.memory_shown.mb} · ` +
+      `20 s ${e.memory_20s.mb} · 60 s ${e.memory_60s.mb} · GPU a 60 s ${e.memory_60s.breakdown['gpu-process'] ?? '-'} · ` +
+      `renderer a 60 s ${e.memory_60s.breakdown.renderer ?? '-'}`,
+  );
 }
 const perf = result.performance?.skipped ? null : result.performance;
 if (perf?.rnf03) {
@@ -727,7 +730,7 @@ const failures = [
   result.write && !result.write.ca3_ok && 'CA3 (escritura)',
   result.write && !result.write.ca5_ok && 'CA5 (red)',
   result.write && !result.write.data_folder?.ok && 'carpeta de datos (identifier de tauri.conf.json)',
-  ...[result.performance, result.write]
+  ...[result.performance, result.write, result.empty]
     .filter((r) => r?.leftover_processes?.length)
     .map(() => 'procesos sin terminar'),
 ].filter(Boolean);

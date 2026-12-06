@@ -14,6 +14,7 @@ import {
   type WorkerRequest,
   type WorkerResponse,
 } from './protocol';
+import { SpareBuffers } from './spare';
 
 type OpRequest = Extract<WorkerRequest, { type: 'request' }>;
 
@@ -22,20 +23,10 @@ const queue: OpRequest[] = [];
 let core: Core | null = null;
 let busy = false;
 
-// Búferes de píxeles que la interfaz devuelve tras pintarlos (ADR-007). Se reutilizan para la
-// siguiente página del mismo tamaño: sin ellos, cada página deja 4–7 MB al recolector y la memoria del
-// renderizador sube en dientes de sierra al recorrer el PDF de 1.005 páginas (pico de ~580 MB).
-const MAX_SPARE_BUFFERS = 4;
-const spare: ArrayBuffer[] = [];
-function allocate(bytes: number): Uint8ClampedArray<ArrayBuffer> {
-  const i = spare.findIndex((b) => b.byteLength === bytes);
-  return new Uint8ClampedArray(i >= 0 ? spare.splice(i, 1)[0] : new ArrayBuffer(bytes));
-}
-function recycle(buffer: ArrayBuffer): void {
-  if (buffer.byteLength === 0) return; // separado: no sirve
-  spare.push(buffer);
-  if (spare.length > MAX_SPARE_BUFFERS) spare.shift(); // el más antiguo, al recolector
-}
+// Búferes de píxeles que la interfaz devuelve tras pintarlos (ADR-007): sin ellos, la memoria del
+// renderizador sube en dientes de sierra al recorrer el PDF de 1.005 páginas (pico de ~580 MB). Como
+// mucho, dos páginas a la escala actual (spare.ts).
+const spare = new SpareBuffers();
 
 // Un turno por petición: entre una y otra llegan los mensajes de cancelación.
 const tick = new MessageChannel();
@@ -71,7 +62,13 @@ async function execute(c: Core, p: OpRequest): Promise<[unknown, Transferable[]]
       // reutilizado si la interfaz devolvió uno del mismo tamaño, y se transfieren sin copiar. Nada de
       // ImageBitmap: probado en H0, uno nacido en la GPU dispara la memoria de WebView2, y uno en
       // memoria normal obliga a dos copias más en el hilo principal para llegar al lienzo.
-      const { width, height, pixels } = c.render(a.id, a.page, a.scale, allocate);
+      const full = a.priority !== 'low';
+      const { width, height, pixels } = c.render(
+        a.id,
+        a.page,
+        a.scale,
+        (bytes) => new Uint8ClampedArray(spare.take(bytes, full)),
+      );
       return [{ width, height, pixels: pixels.buffer }, [pixels.buffer]];
     }
     case 'createHighlight': {
@@ -117,7 +114,7 @@ async function serveOne(): Promise<void> {
 
 scope.onmessage = (event: MessageEvent<WorkerRequest>) => {
   const p = event.data;
-  if (p.type === 'recycle') return recycle(p.buffer);
+  if (p.type === 'recycle') return spare.give(p.buffer);
   if (p.type === 'cancel') {
     const i = queue.findIndex((q) => q.num === p.num);
     if (i >= 0) queue.splice(i, 1);

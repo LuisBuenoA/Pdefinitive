@@ -23,9 +23,9 @@ export function processTree(root) {
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      // La línea de órdenes solo hace falta en WebView2 (su --type): la de otros procesos del sistema
+      // La línea de órdenes solo hace falta en WebView2 y Edge (su --type): la de otros procesos del sistema
       // puede traer caracteres que rompen el JSON.
-      "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,PrivatePageCount,@{n='CommandLine';e={if ($_.Name -eq 'msedgewebview2.exe') { $_.CommandLine } else { $null }}} | ConvertTo-Json -Compress",
+      "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,PrivatePageCount,@{n='CommandLine';e={if ($_.Name -in 'msedgewebview2.exe','msedge.exe') { $_.CommandLine } else { $null }}} | ConvertTo-Json -Compress",
     ],
     { encoding: 'utf8', windowsHide: true, maxBuffer: 32 * 1024 * 1024 },
   );
@@ -92,6 +92,16 @@ export class CdpClient {
 
   listen(listener) {
     this.listeners.push(listener);
+  }
+
+  /** Llama a `callback` con los parámetros del primer evento `method` que llegue. */
+  once(method, callback) {
+    const listener = (m, params) => {
+      if (m !== method) return;
+      this.listeners.splice(this.listeners.indexOf(listener), 1);
+      callback(params);
+    };
+    this.listen(listener);
   }
 
   close() {
@@ -272,4 +282,60 @@ export async function shutdown(app) {
   killTree(app.pid);
   await sleep(1000);
   return processTree(app.pid).map((p) => p.Name);
+}
+
+/**
+ * Volcado `memory-infra` de Chromium por CDP: por proceso (GPU, renderer…), los asignadores de
+ * primer y segundo nivel que más ocupan, en MB. Sirve para saber qué retiene la memoria. `cdp` es
+ * una sesión del navegador con `send` y `once` (la de Playwright o `CdpClient`); no se cierra.
+ */
+export async function memoryDump(cdp) {
+  const done = new Promise((r) => cdp.once('Tracing.tracingComplete', r));
+  await cdp.send('Tracing.start', {
+    transferMode: 'ReturnAsStream',
+    traceConfig: {
+      includedCategories: ['disabled-by-default-memory-infra'],
+      excludedCategories: ['*'],
+      memoryDumpConfig: { triggers: [] },
+    },
+  });
+  const { success } = await cdp.send('Tracing.requestMemoryDump', {
+    deterministic: true,
+    levelOfDetail: 'detailed',
+  });
+  await cdp.send('Tracing.end');
+  const { stream } = await done;
+  let text = '';
+  for (;;) {
+    const chunk = await cdp.send('IO.read', { handle: stream, size: 4 * 1048576 });
+    text += chunk.base64Encoded ? Buffer.from(chunk.data, 'base64').toString('utf8') : chunk.data;
+    if (chunk.eof) break;
+  }
+  await cdp.send('IO.close', { handle: stream });
+  const data = JSON.parse(text);
+  const events = Array.isArray(data) ? data : data.traceEvents;
+  const names = new Map();
+  for (const e of events) {
+    if (e.ph === 'M' && e.name === 'process_name') names.set(e.pid, e.args.name);
+  }
+  const mb = (hex) => Math.round(parseInt(hex, 16) / 1048576);
+  const byProcess = {};
+  for (const e of events) {
+    const allocators = e.ph === 'v' ? e.args?.dumps?.allocators : null;
+    if (!allocators) continue;
+    const summary = {};
+    for (const [path, a] of Object.entries(allocators)) {
+      const parts = path.split('/');
+      if (parts.length > 2 || /^global\//.test(path)) continue;
+      const size = a.attrs?.size?.value;
+      if (size && mb(size) > 0) summary[path] = mb(size);
+    }
+    const name = `${names.get(e.pid) ?? 'process'} (${e.pid})`;
+    byProcess[name] = Object.fromEntries(
+      Object.entries(summary)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 14),
+    );
+  }
+  return { ok: success, by_process: byProcess };
 }

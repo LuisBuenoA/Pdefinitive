@@ -88,7 +88,7 @@
 - **Decisión:**
   - Pintar una página devuelve `{ width, height, pixels }` a una escala dada: RGBA, `width × height × 4` bytes, en un `ArrayBuffer` que el Worker transfiere (sin copia). Las peticiones obsoletas se cancelan.
   - La interfaz lo pinta con un solo `putImageData` y devuelve el búfer al Worker, también transferido (`Engine.recycle`). Lo mismo con los píxeles de un pintado que llega ya cancelado.
-  - El Worker reutiliza los búferes devueltos para la siguiente página del mismo tamaño, y guarda como mucho 4.
+  - El Worker reutiliza los búferes devueltos para la siguiente página del mismo tamaño, y guarda como mucho lo que ocupan dos páginas a la escala actual (el último pintado a resolución completa, por dos).
   - Quedan dos copias por página: de la memoria del motor al búfer, en el Worker, y `putImageData`, en el hilo principal.
 - **Medida:** app de release en WebView2, `devicePixelRatio` 1,25, PDF de 1.005 páginas, `measure-desktop.mjs --phase performance` (tres recorridos: ida, vuelta e ida). Tres pasadas del camino anterior y dos de cada alternativa; cada cifra va de la mejor a la peor pasada.
 

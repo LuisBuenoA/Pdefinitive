@@ -131,18 +131,39 @@
   .page {
     position: absolute;
     /* Sin transform para centrar: con anchos impares dejaba la página en medio píxel. */
+  }
+  /* El borde fino (::before, 1 px por fuera) y el fondo blanco (::after) son capas de un solo
+     color, que el compositor pinta sin teselas. Con `outline` y `background` en la propia página,
+     el contorno se pintaba encima del lienzo (que va en su capa) y obligaba a una capa de teselas
+     del tamaño de la página, y el fondo y el borde llenaban de teselas el área desplazable: con
+     escala 2 y ventana de 2.880 × 1.800 px, unos 200 MB más en reposo (RNF-03). Sin box-shadow:
+     en WebKit repintar las sombras al desplazar triplica el coste de cada cuadro (49 ms frente a
+     16 ms, medido en H0). */
+  .page::before,
+  .page::after {
+    content: '';
+    position: absolute;
+    z-index: 0;
+    will-change: transform;
+  }
+  .page::before {
+    inset: -1px;
+    background: rgb(0 0 0 / 25%);
+  }
+  .page::after {
+    inset: 0;
     background: #fff;
-    /* Sin box-shadow: en WebKit repintar las sombras al desplazar triplica el coste de cada
-       cuadro (49 ms frente a 16 ms, medido en H0). */
-    outline: 1px solid rgb(0 0 0 / 25%);
   }
   canvas {
+    position: relative;
+    z-index: 1;
     display: block;
     width: 100%;
     height: 100%;
   }
   .failure {
     position: absolute;
+    z-index: 1;
     inset: 0;
     margin: auto;
     height: fit-content;

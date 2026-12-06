@@ -135,47 +135,91 @@
   }
 </script>
 
-<!-- Región desplazable: necesita foco para desplazarse con el teclado (F-17). -->
-<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-<div
-  class="viewer"
-  bind:this={container}
-  bind:clientWidth={width}
-  bind:clientHeight={height}
-  onscroll={onScroll}
-  role="region"
-  aria-label={t('viewer.label', { name })}
-  tabindex="0"
->
-  <div class="track" style:height="{layout.totalHeight}px">
-    {#each mounted as index (index)}
-      <Page
-        {engine}
-        {id}
-        {index}
-        top={layout.tops[index]}
-        left={layout.lefts[index]}
-        width={layout.widths[index]}
-        height={layout.heights[index]}
-        scale={layout.renderScales[index]}
-        lowScale={lowScale(sizes[index], layout.renderScales[index])}
-        resolution={visible ? resolutionFor(index, visible, scrolling, direction) : 'none'}
-        {onpainted}
-      />
-    {/each}
+<div class="frame">
+  <!-- Región desplazable: necesita foco para desplazarse con el teclado (F-17). -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <div
+    class="viewer"
+    bind:this={container}
+    bind:clientWidth={width}
+    bind:clientHeight={height}
+    onscroll={onScroll}
+    role="region"
+    aria-label={t('viewer.label', { name })}
+    tabindex="0"
+  >
+    <div class="track" style:height="{layout.totalHeight}px">
+      {#each mounted as index (index)}
+        <Page
+          {engine}
+          {id}
+          {index}
+          top={layout.tops[index]}
+          left={layout.lefts[index]}
+          width={layout.widths[index]}
+          height={layout.heights[index]}
+          scale={layout.renderScales[index]}
+          lowScale={lowScale(sizes[index], layout.renderScales[index])}
+          resolution={visible ? resolutionFor(index, visible, scrolling, direction) : 'none'}
+          {onpainted}
+        />
+      {/each}
+    </div>
   </div>
+  <!-- Anillo de foco del área de lectura: cuatro barras encima, fuera del área desplazable. -->
+  <div class="ring" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
 </div>
 
 <style>
+  .frame {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
   .viewer {
     flex: 1;
     min-height: 0;
     overflow: auto;
     background: var(--reading);
   }
+  /* El anillo de foco (2 px de acento por dentro) no es un `outline` del área desplazable: ese
+     se pintaba encima de las páginas, en una capa de teselas del tamaño de la ventana (con
+     escala 2 y ventana de 2.880 × 1.800 px, unos 35 MB, RNF-03). Son cuatro barras, cada una una
+     capa de un solo color, sin teselas. */
   .viewer:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
+    outline: none;
+  }
+  .ring {
+    display: none;
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .viewer:focus-visible + .ring {
+    display: block;
+  }
+  .ring i {
+    position: absolute;
+    background: var(--accent);
+    will-change: transform;
+  }
+  .ring i:nth-child(1) {
+    inset: 0 0 auto;
+    height: 2px;
+  }
+  .ring i:nth-child(2) {
+    inset: auto 0 0;
+    height: 2px;
+  }
+  .ring i:nth-child(3) {
+    inset: 0 auto 0 0;
+    width: 2px;
+  }
+  .ring i:nth-child(4) {
+    inset: 0 0 0 auto;
+    width: 2px;
   }
   .track {
     position: relative;

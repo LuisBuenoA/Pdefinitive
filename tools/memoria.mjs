@@ -2,8 +2,9 @@
 // measure-desktop.mjs sobre el build de release, en dos configuraciones y con las mismas reglas
 // (RNF-03 y la resolución de cada página):
 //   - pc: la pantalla del PC, donde Windows abra la ventana; el PDF de 1.005 páginas entero;
-//   - mac: la referencia de Mac, escala 2 y 1.440 × 900 px CSS (2.880 × 1.800 de dispositivo, aunque
-//     no quepa en la pantalla); 300 páginas en cada recorrido.
+//   - alta-densidad: WebView2 a escala 2 y 1.440 × 900 px CSS (2.880 × 1.800 de dispositivo, aunque
+//     no quepa en la pantalla); 300 páginas en cada recorrido. Representa Windows con pantallas 4K o
+//     al 200 %, no el Mac (WKWebView), que aquí no se puede medir.
 // Cada una con plazo (y su salida entera en .arnes/memoria-<nombre>.log). Todo, en 10 min como mucho.
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -14,7 +15,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_SECONDS = 600;
 const CONFIGS = [
   { name: 'pc', seconds: 340, args: [] },
-  { name: 'mac', seconds: 260, args: ['--scale', '2', '--window', '2880x1800', '--pages', '300'] },
+  { name: 'alta-densidad', seconds: 260, args: ['--scale', '2', '--window', '2880x1800', '--pages', '300'] },
 ];
 
 if (process.platform !== 'win32') throw new Error('test:memoria solo funciona en Windows (WebView2)');

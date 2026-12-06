@@ -1,5 +1,50 @@
 # Changelog
 
+## 2026-12-06 — H1, tramo 1: desbloqueo (alta densidad, compositor, referencias de memoria)
+
+**Hecho.**
+- La configuración «mac» de `test:memoria` pasa a llamarse «alta-densidad» (tools, `tasks.md`, AGENTS.md). Es WebView2 a escala 2: representa Windows con pantallas 4K o al 200 %, no el Mac, que usa WKWebView y aquí no se mide.
+- Búferes reutilizables del Worker (ADR-007): se limitan por bytes, como mucho dos páginas a la escala actual (`src/engine/spare.ts`, con test). Antes eran 4 búferes, hasta 124 MB con escala 2.
+- Capas del compositor (`tasks.md`, «Pintado a zum alto»), con el mismo aspecto:
+  - el borde fino y el fondo blanco de cada página son capas de un solo color, sin teselas;
+  - el anillo de foco del área de lectura son cuatro barras de un solo color.
+  Antes, el `outline` de la página se pintaba encima de su lienzo y obligaba a una capa de teselas del tamaño de la página. El fondo y el borde llenaban de teselas el área desplazable, y el anillo de foco añadía otra capa del tamaño de la ventana.
+- Referencias de memoria, fuera de la suite:
+  - `measure-desktop.mjs --phase empty`, la app sin documento;
+  - `tools/measure-edge.mjs`, el visor de PDF de Edge con el mismo PDF, vista, escala y zum.
+  `memoryDump` pasa a `cdp.mjs`.
+- CI: los fallos de Playwright salen como anotaciones del job (reporter `github`, commit c733964). El log y el informe piden permisos de administrador para descargarse.
+
+**Probado.**
+- Memoria en MB, con los argumentos de `test:memoria`. Los tres builds se midieron seguidos y alternados.
+
+  | Build | Configuración | Abierto | Picos 1/2/3 | Reposo 20 s / 60 s | GPU en el pico |
+  |---|---|---|---|---|---|
+  | d93cd60 | alta-densidad | 511 | 811 / 765 / 764 | 562 / 562 | 579 |
+  | solo los búferes | alta-densidad | 519 | 870 / 785 / 863 | 538 / 538 | 637 |
+  | esta ronda | alta-densidad | 386 | 524 / 485 / 512 | 393 / 393 | 299 |
+  | esta ronda, 2.ª pasada | alta-densidad | 385 | 521 / 520 / 558 | 331 / 330 | 321 |
+  | d93cd60 | pc | 248 | 408 / 410 / 412 | 304 / 303 | 220 |
+  | solo los búferes | pc | 249 | 402 / 405 / 409 | 297 / 297 | 217 |
+  | esta ronda | pc | 220 | 311 / 300 / 300 | 226 / 226 | 117 |
+
+- Volcado de memoria tras el primer recorrido en alta-densidad: las teselas pasan de 269 MB a 0, y las imágenes compartidas de la GPU de 348 a 84. Los lienzos siguen en 59 MB, y los búferes de transferencia entre el renderer y la GPU en 70–90 MB.
+- Referencias, a 60 s:
+  - la app sin documento ocupa 163 MB (pc) y 175 MB (alta-densidad);
+  - Edge, con la vista del PC y zum de 129 %, ocupa 564 MB abierto, 970–1.053 en los picos y 445 en reposo.
+  Edge ajusta su ventana a la pantalla y no admite una vista de 2.880 × 1.800. Con la mayor que admite a escala 2 (1.916 × 1.032 px de dispositivo):
+  - Edge, a zum de 112 %, ocupa 588 MB abierto, 894–1.055 en los picos y 455 en reposo;
+  - la app, en la misma vista, ocupa 305 abierto, 343–372 en los picos y 296 en reposo.
+- Fluidez sin cambios: ningún cuadro de más de 50 ms en ninguna configuración; nítido al parar en ≤ 4 ms.
+- `pnpm test` completo antes del commit d93cd60, enchufado y con 3,99 GB libres: todo OK salvo el paso «escritorio». Falló `recientes` (CA12) al relanzar, «no se encontró la página de la app», y los tres que dependen de él. El paso pasó 13/13 en dos repeticiones.
+- Después de los cambios: `pnpm test:rapido` 114/114, Playwright 83 OK y 10 saltados, comprobaciones de escritorio 13/13.
+
+**Queda abierto.**
+- RNF-03 en alta-densidad: picos y reposo ya cumplen (reposo de 330–393 MB, justo por debajo de 400). Falla la regla del tercer recorrido, que supera al segundo en un 6–7 % en las dos pasadas. Va en el mismo sentido que el primero y queda entre un 2 % por debajo y un 7 % por encima de él.
+- CI desde d93cd60: falla `tabs.spec.ts` CA10 en Firefox, solo en Linux. Ctrl+O no llega a abrir el diálogo de fichero (180 s). En local pasa 6 de 6; la traza está en el artefacto `playwright-report`.
+- `recientes` (CA12) falló una vez al relanzar la app. Hipótesis sin comprobar: la WebView2 de la primera instancia aún tenía abierto el puerto CDP.
+- Edge a zum de 150 % no terminó el recorrido de 300 páginas en dos intentos; con 60 páginas sí.
+
 ## 2026-12-06 — H1, tramo 1: últimas correcciones (resolución por página, dos configuraciones de memoria, tope de 8,5 MP)
 
 **Hecho.**
