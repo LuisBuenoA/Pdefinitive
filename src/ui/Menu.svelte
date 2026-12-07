@@ -8,21 +8,31 @@
     recents,
     openKey,
     closeKey,
+    viewKeys,
     canClose,
     onshow,
     onopen,
     onrecent,
     onclosetab,
+    ongotopage,
+    ontogglepanel,
+    onrotate,
   }: {
     recents: readonly RecentFile[];
     openKey: KeyLabel;
     closeKey: KeyLabel;
+    /** Atajos del grupo de la vista. */
+    viewKeys: { goToPage: KeyLabel; togglePanel: KeyLabel; rotateRight: KeyLabel; rotateLeft: KeyLabel };
+    /** Hay un documento abierto: la vista y cerrar pestaña se pueden usar. */
     canClose: boolean;
     /** El menú se va a abrir: momento de refrescar los recientes. */
     onshow: () => void;
     onopen: () => void;
     onrecent: (entry: RecentFile) => void;
     onclosetab: () => void;
+    ongotopage: () => void;
+    ontogglepanel: () => void;
+    onrotate: (step: 1 | -1) => void;
   } = $props();
 
   let expanded = $state(false);
@@ -168,6 +178,43 @@
           </div>
         {/if}
       </div>
+      <div role="separator"></div>
+      <button
+        type="button"
+        role="menuitem"
+        aria-keyshortcuts={viewKeys.goToPage.aria}
+        disabled={!canClose}
+        onclick={() => run(ongotopage)}
+      >
+        <span>{t('menu.go_to_page')}</span><kbd>{viewKeys.goToPage.text}</kbd>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        aria-keyshortcuts={viewKeys.togglePanel.aria}
+        disabled={!canClose}
+        onclick={() => run(ontogglepanel)}
+      >
+        <span>{t('menu.panel')}</span><kbd>{viewKeys.togglePanel.text}</kbd>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        aria-keyshortcuts={viewKeys.rotateRight.aria}
+        disabled={!canClose}
+        onclick={() => run(() => onrotate(1))}
+      >
+        <span>{t('menu.rotate_right')}</span><kbd>{viewKeys.rotateRight.text}</kbd>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        aria-keyshortcuts={viewKeys.rotateLeft.aria}
+        disabled={!canClose}
+        onclick={() => run(() => onrotate(-1))}
+      >
+        <span>{t('menu.rotate_left')}</span><kbd>{viewKeys.rotateLeft.text}</kbd>
+      </button>
       <div role="separator"></div>
       <button
         type="button"

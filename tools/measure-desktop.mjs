@@ -2,7 +2,7 @@
 //   node tools/measure-desktop.mjs [--mode release|dev] [--phase all|performance|write|empty]
 //                                  [--pdf RUTA] [--dump] [--output .arnes/h0-desktop-<mode>.json]
 //                                  [--exe RUTA] [--sharpest] [--scale N] [--window ANCHOxALTO]
-//                                  [--pages N]
+//                                  [--pages N] [--zoom N] [--panel] [--ca5]
 // release: src-tauri/target/release/pdefinitive.exe (antes: `pnpm tauri build --no-bundle`), u otro
 // ejecutable con --exe.
 // dev: `pnpm tauri dev` con el PDF como argumento de la app (solo la fase de rendimiento).
@@ -22,6 +22,10 @@
 //   página que no se ve o si, desplazándose a velocidad normal, se ve una página sin ella. Sin corpus/
 //   (y sin --pdf) la fase se salta, como los tests del corpus.
 //   Con --dump, además, qué asignadores de Chromium retienen la memoria.
+//   Con --zoom N, a ese zum; con --panel, con el panel de miniaturas abierto. Con --ca5 (CA5, medida
+//   puntual, fuera de la suite y de test:memoria), a 400 %, con el panel abierto y sus miniaturas
+//   recorridas enteras antes de los recorridos del documento: solo cuentan el pico y el reposo final
+//   a 60 s.
 // Fase sin documento, «empty» (solo con --phase empty): la app sin ningún documento abierto (la
 //   pantalla vacía), con --scale y --window como la de rendimiento. Private Bytes al aparecer y a 20 s
 //   y 60 s; con --dump, los asignadores a 60 s. Es lo que cuesta WebView2 de base con esa ventana:
@@ -86,6 +90,14 @@ const browserArgs = scale ? [`--force-device-scale-factor=${scale}`] : [];
 const windowSize = option('--window')?.split('x').map(Number);
 // --pages N: cada recorrido llega hasta la página N, no hasta el final.
 const pagesLimit = option('--pages') ? Number(option('--pages')) : null;
+// CA5 (spec 001, T-26), medida puntual fuera de la suite y de test:memoria: zum máximo, panel de
+// miniaturas abierto y recorrido entero antes de los recorridos del documento. Solo cuentan el pico
+// (< 700 MB) y el reposo final a 60 s (< 400 MB); las reglas de resolución son de test:memoria.
+const ca5 = args.includes('--ca5');
+// --zoom N: ese porcentaje (escrito en la lista del zum) antes de medir. --panel: el panel lateral
+// abierto, en Miniaturas.
+const zoomPercent = option('--zoom') ? Number(option('--zoom')) : ca5 ? 400 : null;
+const withPanel = ca5 || args.includes('--panel');
 // Resolución de cada página (tasks.md, «Pintado a zum alto»).
 const SHARP_MAX_MS = 200;
 const NORMAL_SPEED_PX_S = 1200; // desplazamiento a velocidad normal, en px CSS por segundo
@@ -203,6 +215,24 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
     const c = document.querySelector('[data-state="painted"] canvas');
     return c ? { width: c.width, height: c.height, mp: Math.round((c.width * c.height) / 1e4) / 100 } : null;
   });
+
+  // Zum y panel pedidos, por la interfaz, como lo haría el usuario (es o en, según el sistema).
+  if (zoomPercent) {
+    await page.getByRole('button', { name: /^(Zum|Zoom)/ }).click();
+    const field = page.getByRole('textbox', { name: /^(Porcentaje|Percentage)$/ });
+    await field.fill(String(zoomPercent));
+    await field.press('Enter');
+    await page.locator('[data-page][data-state="painted"]').first().waitFor({ timeout: 60_000 });
+    await sleep(1500);
+  }
+  result.zoom = (await page.getByRole('button', { name: /^(Zum|Zoom)/ }).textContent())?.trim();
+  if (withPanel) {
+    await page.locator('.viewer').focus();
+    await page.keyboard.press('F4');
+    await page.locator('[data-thumb] canvas[data-state="painted"]').first().waitFor({ timeout: 60_000 });
+    await sleep(1500);
+  }
+  result.panel = withPanel;
 
   // Fluidez: tareas largas del hilo principal y tiempo en las llamadas que mueven píxeles al lienzo
   // (y entre lienzos), sea cual sea el camino de pintado del build que se mide.
@@ -405,6 +435,28 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
     result[`memory_${name}_60s`] = sample();
     if (args.includes('--dump')) result[`dump_${name}_60s`] = await memoryDump(browser);
   };
+  // CA5: el panel de miniaturas recorrido entero, de arriba abajo, contando las que hay en el DOM.
+  if (ca5) {
+    segment = 'panel';
+    result.panel_walk = await page.evaluate(async () => {
+      const list = document.querySelector('.thumbs');
+      const frame = () => new Promise((r) => requestAnimationFrame(r));
+      let max = 0;
+      const start = performance.now();
+      while (list.scrollTop + list.clientHeight < list.scrollHeight - 1) {
+        list.scrollTop += list.clientHeight * 0.9;
+        await frame();
+        await frame();
+        max = Math.max(max, list.querySelectorAll('[data-thumb]').length);
+      }
+      return {
+        seconds: Math.round((performance.now() - start) / 100) / 10,
+        max_in_dom: max,
+        last: Number(list.querySelector('[data-thumb]:last-of-type')?.getAttribute('data-thumb') ?? 0),
+      };
+    });
+    await sleep(1500);
+  }
   await pass('down');
   await rest('rest1');
   await pass('up');
@@ -421,7 +473,7 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
   const peak = (...segments) =>
     samples.filter((m) => segments.includes(m.segment)).reduce((a, b) => (b.mb > a.mb ? b : a));
   result.memory_peak_pass = passes.map((_, i) => peak(`pass${i + 1}`));
-  result.memory_peak = peak('open', 'pass1', 'rest1', 'pass2', 'pass3', 'rest');
+  result.memory_peak = peak('open', 'panel', 'pass1', 'rest1', 'pass2', 'pass3', 'rest');
   result.curve_s_segment_total_gpu = samples.map((m) => [
     m.s,
     m.segment,
@@ -441,6 +493,7 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
     rest_growth_ok: growth <= MAX_REST_GROWTH,
   };
   result.rnf03_memory_ok = result.rnf03.rest_ok && result.rnf03.peak_ok && result.rnf03.rest_growth_ok;
+  if (ca5) result.ca5_ok = result.rnf03.rest_ok && result.rnf03.peak_ok;
   // Resolución de cada página (tasks.md, «Pintado a zum alto»).
   const sharpMs = passes.map((p) => p.sharp_after_stop_ms);
   result.resolution = {
@@ -695,6 +748,14 @@ if (perf?.rnf03) {
   const r = perf.rnf03;
   const [p1, p2, p3] = r.peak_pass_mb;
   const growth = Math.round(r.rest_growth * 100);
+  if (perf.zoom || perf.panel)
+    console.log(
+      `Zum ${perf.zoom} · panel ${perf.panel ? 'abierto' : 'plegado'}` +
+        (perf.panel_walk
+          ? ` · miniaturas recorridas hasta la ${perf.panel_walk.last} en ${perf.panel_walk.seconds} s, ` +
+            `≤ ${perf.panel_walk.max_in_dom} en el DOM`
+          : ''),
+    );
   console.log(
     `Primera página ${perf.open_to_first_page_ms} ms · devicePixelRatio ${perf.dpr} · vista ${perf.view} · ` +
       `lienzo ${perf.canvas ? `${perf.canvas.width}×${perf.canvas.height} (${perf.canvas.mp} MP)` : '-'} · ` +
@@ -724,16 +785,28 @@ if (perf?.rnf03) {
     );
   }
 }
+// En CA5 solo cuentan el pico y el reposo a 60 s (y las miniaturas en el DOM).
+const rules = perf && !ca5;
+if (perf?.panel_walk) console.log(`CA5: ${perf.ca5_ok ? 'OK' : 'FALLO'}`);
 const failures = [
   perf && !perf.ca2_pages_ok && 'CA2 (páginas en el DOM)',
   perf?.rnf03 && !perf.rnf03.rest_ok && `RNF-03 (reposo a 60 s ≥ ${REST_MAX_MB} MB)`,
   perf?.rnf03 && !perf.rnf03.peak_ok && `RNF-03 (pico ≥ ${PEAK_MAX_MB} MB)`,
-  perf?.rnf03 &&
+  perf?.panel_walk && perf.panel_walk.max_in_dom > 30 && 'CA6 (más de 30 miniaturas en el DOM)',
+  rules &&
+    perf?.rnf03 &&
     !perf.rnf03.rest_growth_ok &&
     `RNF-03 (reposo final > reposo tras el primer recorrido + ${MAX_REST_GROWTH * 100} %)`,
-  perf?.resolution && !perf.resolution.sharp_ok && `resolución (nítido al parar > ${SHARP_MAX_MS} ms)`,
-  perf?.resolution && !perf.resolution.at_rest_ok && 'resolución (en reposo, completa fuera de la vista)',
-  perf?.resolution &&
+  rules &&
+    perf?.resolution &&
+    !perf.resolution.sharp_ok &&
+    `resolución (nítido al parar > ${SHARP_MAX_MS} ms)`,
+  rules &&
+    perf?.resolution &&
+    !perf.resolution.at_rest_ok &&
+    'resolución (en reposo, completa fuera de la vista)',
+  rules &&
+    perf?.resolution &&
     !perf.resolution.normal_scroll_ok &&
     `resolución (a ${NORMAL_SPEED_PX_S} px/s se ve una página sin la resolución completa)`,
   result.write && !result.write.ca3_ok && 'CA3 (escritura)',

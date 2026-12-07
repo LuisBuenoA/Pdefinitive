@@ -6,11 +6,20 @@ import type { WrappedPdfiumModule } from '@embedpdf/pdfium';
 import {
   bitmapSize,
   EngineError,
+  rotatedSize,
+  ROTATIONS,
   type Annotation,
+  type Clip,
   type Color,
+  type Destination,
   type DocumentId,
+  type LinkTarget,
   type OpenDocument,
+  type OutlineItem,
+  type PageLink,
+  type Place,
   type Rect,
+  type Rotation,
   type Size,
 } from './protocol';
 
@@ -26,6 +35,31 @@ const FPDFANNOT_COLORTYPE_COLOR = 0;
 const FPDF_ANNOT_FLAG_PRINT = 1 << 2;
 const FILEIDTYPE_PERMANENT = 0;
 const OPAQUE_WHITE = 0xffffffff;
+// Tipos de acción (fpdf_doc.h). JavaScript y las demás que PDFium no conoce son PDFACTION_UNSUPPORTED.
+const PDFACTION_GOTO = 1;
+const PDFACTION_REMOTEGOTO = 2;
+const PDFACTION_URI = 3;
+const PDFACTION_LAUNCH = 4;
+const PDFACTION_EMBEDDEDGOTO = 5;
+
+// Topes contra documentos hostiles: un índice o una lista de enlaces sin fin no cuelga el Worker.
+const MAX_OUTLINE_ITEMS = 20_000;
+const MAX_OUTLINE_DEPTH = 64;
+const MAX_LINKS_PER_PAGE = 5_000;
+/** Lado máximo de la página entera de la que sale una tesela: no se reserva, pero PDFium cuenta en
+ *  enteros. */
+const MAX_VIRTUAL_SIDE = 1 << 20;
+/** Resolución con que `locate` lleva un punto a la página mostrada. */
+const LOCATE_UNITS = 100_000;
+/**
+ * Solape, en píxeles de dispositivo, con que se pinta una tesela por la izquierda y por arriba antes
+ * de recortarla. PDFium no da los mismos píxeles al mover el origen del mapa de bits: un glifo que
+ * cruza el borde izquierdo o superior sale desplazado (hasta 136 niveles de diferencia en el borde
+ * de la tesela) y el suavizado varía en ±1–2 niveles. Con 64 px, medido en los fixtures y en el PDF de
+ * 1.005 páginas a escala 1,7–10,7 y con giro, no queda ninguna diferencia mayor de 2 niveles con la
+ * página entera, y cuesta un 13 % más pintar cada tesela.
+ */
+const TILE_MARGIN = 64;
 
 const SUBTYPES = [
   'Unknown', 'Text', 'Link', 'FreeText', 'Line', 'Square', 'Circle', 'Polygon', 'PolyLine',
@@ -67,6 +101,19 @@ function openError(code: number): EngineError {
     default:
       return new EngineError('unknown', `PDFium no pudo abrir el documento (error ${code}).`);
   }
+}
+
+/** La región cae entera dentro del mapa de bits, en píxeles enteros. */
+function insideBitmap(r: Clip, size: Size): boolean {
+  return (
+    [r.x, r.y, r.width, r.height].every(Number.isInteger) &&
+    r.x >= 0 &&
+    r.y >= 0 &&
+    r.width >= 1 &&
+    r.height >= 1 &&
+    r.x + r.width <= size.width &&
+    r.y + r.height <= size.height
+  );
 }
 
 export class Core {
@@ -172,36 +219,58 @@ export class Core {
   /**
    * Pinta una página: los píxeles salen de la memoria del motor a un ArrayBuffer propio, que da
    * `allocate` (el Worker reutiliza los que le devuelve la interfaz, ADR-007).
+   *
+   * Con `rotation`, girada a la derecha; con `clip`, solo esa región (una tesela). La tesela es la
+   * misma transformación que la página entera, movida un número entero de píxeles (el origen del
+   * mapa de bits va a `-clip.x, -clip.y`), así que coincide píxel a píxel con su recorte (CA4).
    */
   render(
     id: DocumentId,
     page: number,
     scale: number,
     allocate: (bytes: number) => Uint8ClampedArray<ArrayBuffer> = (bytes) => new Uint8ClampedArray(bytes),
+    { rotation = 0, clip }: { rotation?: Rotation; clip?: Clip } = {},
   ): RgbaBitmap {
     if (!(scale > 0) || !Number.isFinite(scale)) {
       throw new EngineError('operation', `Escala no válida: ${scale}.`);
     }
+    if (!ROTATIONS.includes(rotation)) throw new EngineError('operation', `Giro no válido: ${rotation}.`);
     return this.withPage(id, page, (pagePtr) => {
-      const { width, height } = bitmapSize(
-        { width: this.m.FPDF_GetPageWidthF(pagePtr), height: this.m.FPDF_GetPageHeightF(pagePtr) },
-        scale,
+      const full = rotatedSize(
+        bitmapSize(
+          { width: this.m.FPDF_GetPageWidthF(pagePtr), height: this.m.FPDF_GetPageHeightF(pagePtr) },
+          scale,
+        ),
+        rotation,
       );
-      if (width * height > MAX_PIXELS) {
+      if (Math.max(full.width, full.height) > MAX_VIRTUAL_SIDE) {
+        throw new EngineError('operation', `Escala demasiado grande (${full.width} × ${full.height}).`);
+      }
+      const region = clip ?? { x: 0, y: 0, width: full.width, height: full.height };
+      if (!insideBitmap(region, full)) {
+        throw new EngineError('operation', `Región fuera de la página: ${JSON.stringify(region)}.`);
+      }
+      const { width, height } = region;
+      // Solape de la tesela a la izquierda y arriba, que luego se descarta (ver TILE_MARGIN).
+      const mx = clip ? Math.min(TILE_MARGIN, region.x) : 0;
+      const my = clip ? Math.min(TILE_MARGIN, region.y) : 0;
+      const drawWidth = width + mx;
+      const drawHeight = height + my;
+      if (drawWidth * drawHeight > MAX_PIXELS) {
         throw new EngineError('operation', `Mapa de bits demasiado grande (${width} × ${height}).`);
       }
-      const bmp = this.m.FPDFBitmap_Create(width, height, 1);
+      const bmp = this.m.FPDFBitmap_Create(drawWidth, drawHeight, 1);
       if (!bmp) throw new EngineError('operation', 'Sin memoria para el mapa de bits.');
       try {
-        this.m.FPDFBitmap_FillRect(bmp, 0, 0, width, height, OPAQUE_WHITE);
+        this.m.FPDFBitmap_FillRect(bmp, 0, 0, drawWidth, drawHeight, OPAQUE_WHITE);
         this.m.FPDF_RenderPageBitmap(
           bmp,
           pagePtr,
-          0,
-          0,
-          width,
-          height,
-          0,
+          -(region.x - mx),
+          -(region.y - my),
+          full.width,
+          full.height,
+          rotation / 90,
           FPDF_ANNOT | FPDF_REVERSE_BYTE_ORDER,
         );
         const buffer = this.m.FPDFBitmap_GetBuffer(bmp);
@@ -209,12 +278,13 @@ export class Core {
         const heap = this.heap();
         const row = width * 4;
         const pixels = allocate(row * height);
-        if (stride === row) {
+        if (stride === row && mx === 0 && my === 0) {
           pixels.set(heap.subarray(buffer, buffer + row * height));
         } else {
-          // Filas con relleno: se compactan.
+          // Filas con relleno o con solape: se compactan.
           for (let y = 0; y < height; y++) {
-            pixels.set(heap.subarray(buffer + y * stride, buffer + y * stride + row), y * row);
+            const start = buffer + (y + my) * stride + mx * 4;
+            pixels.set(heap.subarray(start, start + row), y * row);
           }
         }
         return { width, height, pixels };
@@ -284,6 +354,181 @@ export class Core {
       }
       return list;
     });
+  }
+
+  /** Árbol de marcadores (/Outlines), con el destino de cada uno si lo tiene. */
+  outline(id: DocumentId): OutlineItem[] {
+    const { doc } = this.entry(id);
+    // Un marcador que ya salió corta el recorrido: un /Next o un /First que vuelve atrás no da vueltas.
+    const seen = new Set<number>();
+    let budget = MAX_OUTLINE_ITEMS;
+    const walk = (parent: number, depth: number): OutlineItem[] => {
+      const items: OutlineItem[] = [];
+      if (depth >= MAX_OUTLINE_DEPTH) return items;
+      let b = this.m.FPDFBookmark_GetFirstChild(doc, parent);
+      while (b && !seen.has(b) && budget > 0) {
+        seen.add(b);
+        budget--;
+        items.push({
+          title: this.bookmarkTitle(b),
+          dest: this.bookmarkDest(doc, b),
+          children: walk(b, depth + 1),
+        });
+        b = this.m.FPDFBookmark_GetNextSibling(doc, b);
+      }
+      return items;
+    };
+    return walk(0, 0);
+  }
+
+  /** Enlaces de una página, en el orden de /Annots. */
+  links(id: DocumentId, page: number): PageLink[] {
+    const { doc } = this.entry(id);
+    return this.withPage(id, page, (pagePtr) => {
+      // int start_pos, FPDF_LINK, FS_RECTF (left, top, right, bottom) y dos int para PageToDevice.
+      const ptr = this.alloc(32);
+      try {
+        new Int32Array(this.heap().buffer, ptr, 1)[0] = 0;
+        const list: PageLink[] = [];
+        /** Punto del espacio de usuario en la página mostrada, en fracciones. */
+        const toPage = (x: number, y: number): [number, number] => {
+          this.m.FPDF_PageToDevice(pagePtr, 0, 0, LOCATE_UNITS, LOCATE_UNITS, 0, x, y, ptr + 24, ptr + 28);
+          const [dx, dy] = new Int32Array(this.heap().buffer, ptr + 24, 2);
+          return [dx / LOCATE_UNITS, dy / LOCATE_UNITS];
+        };
+        let seen = 0;
+        while (seen++ < MAX_LINKS_PER_PAGE && this.m.FPDFLink_Enumerate(pagePtr, ptr, ptr + 4)) {
+          const link = new Int32Array(this.heap().buffer, ptr + 4, 1)[0];
+          if (!link || !this.m.FPDFLink_GetAnnotRect(link, ptr + 8)) continue;
+          const [left, top, right, bottom] = new Float32Array(this.heap().buffer, ptr + 8, 4);
+          const target = this.linkTarget(doc, link);
+          if (!target) continue;
+          const rect = {
+            left: Math.min(left, right),
+            bottom: Math.min(top, bottom),
+            right: Math.max(left, right),
+            top: Math.max(top, bottom),
+          };
+          const [x0, y0] = toPage(rect.left, rect.top);
+          const [x1, y1] = toPage(rect.right, rect.bottom);
+          const clamp = (v: number) => Math.min(1, Math.max(0, v));
+          const area = {
+            left: clamp(Math.min(x0, x1)),
+            top: clamp(Math.min(y0, y1)),
+            right: clamp(Math.max(x0, x1)),
+            bottom: clamp(Math.max(y0, y1)),
+          };
+          list.push({ rect, area, target });
+        }
+        return list;
+      } finally {
+        this.free(ptr);
+      }
+    });
+  }
+
+  /** Lleva un destino a la página mostrada (con su /Rotate y su caja): fracciones desde arriba a la
+   *  izquierda. */
+  locate(id: DocumentId, dest: Destination): Place {
+    if (dest.x === null && dest.y === null) return { page: dest.page, left: null, top: null };
+    return this.withPage(id, dest.page, (pagePtr) => {
+      const ptr = this.alloc(8);
+      try {
+        const ok = this.m.FPDF_PageToDevice(
+          pagePtr, 0, 0, LOCATE_UNITS, LOCATE_UNITS, 0, dest.x ?? 0, dest.y ?? 0, ptr, ptr + 4,
+        ); // prettier-ignore
+        if (!ok) return { page: dest.page, left: null, top: null };
+        const [x, y] = new Int32Array(this.heap().buffer, ptr, 2);
+        const fraction = (v: number) => Math.min(1, Math.max(0, v / LOCATE_UNITS));
+        return {
+          page: dest.page,
+          left: dest.x === null ? null : fraction(x),
+          top: dest.y === null ? null : fraction(y),
+        };
+      } finally {
+        this.free(ptr);
+      }
+    });
+  }
+
+  private bookmarkTitle(bookmark: number): string {
+    const bytes = this.m.FPDFBookmark_GetTitle(bookmark, 0, 0);
+    if (bytes <= 2) return '';
+    const ptr = this.alloc(bytes);
+    try {
+      this.m.FPDFBookmark_GetTitle(bookmark, ptr, bytes);
+      return new TextDecoder('utf-16le').decode(this.heap().subarray(ptr, ptr + bytes - 2));
+    } finally {
+      this.free(ptr);
+    }
+  }
+
+  private bookmarkDest(doc: number, bookmark: number): Destination | null {
+    const dest = this.m.FPDFBookmark_GetDest(doc, bookmark);
+    if (dest) return this.destination(doc, dest);
+    const action = this.m.FPDFBookmark_GetAction(bookmark);
+    if (action && this.m.FPDFAction_GetType(action) === PDFACTION_GOTO) {
+      const target = this.m.FPDFAction_GetDest(doc, action);
+      if (target) return this.destination(doc, target);
+    }
+    return null;
+  }
+
+  private linkTarget(doc: number, link: number): LinkTarget | null {
+    const dest = this.m.FPDFLink_GetDest(doc, link);
+    if (dest) {
+      const d = this.destination(doc, dest);
+      return d && { kind: 'internal', dest: d };
+    }
+    const action = this.m.FPDFLink_GetAction(link);
+    if (!action) return null;
+    switch (this.m.FPDFAction_GetType(action)) {
+      case PDFACTION_GOTO: {
+        const target = this.m.FPDFAction_GetDest(doc, action);
+        const d = target ? this.destination(doc, target) : null;
+        return d ? { kind: 'internal', dest: d } : { kind: 'other', action: 'unsupported' };
+      }
+      case PDFACTION_URI:
+        return { kind: 'uri', uri: this.actionUri(doc, action) };
+      case PDFACTION_LAUNCH:
+        return { kind: 'other', action: 'launch' };
+      case PDFACTION_REMOTEGOTO:
+        return { kind: 'other', action: 'remote' };
+      case PDFACTION_EMBEDDEDGOTO:
+        return { kind: 'other', action: 'embedded' };
+      default:
+        return { kind: 'other', action: 'unsupported' };
+    }
+  }
+
+  /** Página y punto de un destino; `null` si su página no existe. */
+  private destination(doc: number, dest: number): Destination | null {
+    const page = this.m.FPDFDest_GetDestPageIndex(doc, dest);
+    if (page < 0 || page >= this.m.FPDF_GetPageCount(doc)) return null;
+    // FPDF_BOOL hasX, hasY, hasZoom y FS_FLOAT x, y, zoom.
+    const ptr = this.alloc(24);
+    try {
+      const ok = this.m.FPDFDest_GetLocationInPage(dest, ptr, ptr + 4, ptr + 8, ptr + 12, ptr + 16, ptr + 20);
+      if (!ok) return { page, x: null, y: null };
+      const [hasX, hasY] = new Int32Array(this.heap().buffer, ptr, 2);
+      const [x, y] = new Float32Array(this.heap().buffer, ptr + 12, 2);
+      return { page, x: hasX ? x : null, y: hasY ? y : null };
+    } finally {
+      this.free(ptr);
+    }
+  }
+
+  /** URI de una acción: PDFium la da en bytes de 7 bits; se leen tal cual, sin interpretar. */
+  private actionUri(doc: number, action: number): string {
+    const bytes = this.m.FPDFAction_GetURIPath(doc, action, 0, 0);
+    if (bytes <= 1) return '';
+    const ptr = this.alloc(bytes);
+    try {
+      this.m.FPDFAction_GetURIPath(doc, action, ptr, bytes);
+      return new TextDecoder('latin1').decode(this.heap().subarray(ptr, ptr + bytes - 1));
+    } finally {
+      this.free(ptr);
+    }
   }
 
   /** Serializa el documento. Incremental: los bytes originales quedan intactos al principio y los

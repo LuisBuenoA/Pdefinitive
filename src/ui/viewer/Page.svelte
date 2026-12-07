@@ -1,13 +1,26 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { EngineError, type DocumentId, type Engine, type RenderedPage } from '../../engine/engine';
+  import {
+    EngineError,
+    type DocumentId,
+    type Engine,
+    type LinkTarget,
+    type PageLink,
+    type RenderedPage,
+    type Rotation,
+  } from '../../engine/engine';
+  import { externalUrl } from '../../platform/external';
   import { t } from '../i18n/i18n.svelte';
   import type { Resolution } from './layout';
+  import { rotateArea } from './rotation';
+  import TileView from './Tile.svelte';
+  import type { Tile } from './tiles';
 
   let {
     engine,
     id,
     index,
+    rotation = 0,
     top,
     left,
     width,
@@ -15,30 +28,45 @@
     scale,
     lowScale,
     resolution,
+    tiled = false,
+    tileScale = 0,
+    tiles = [],
+    dpr = 1,
     onpainted,
+    onlink,
   }: {
     engine: Engine;
     id: DocumentId;
     index: number;
+    /** Giro de la vista (F-02). */
+    rotation?: Rotation;
     /** Caja en px CSS, alineada a píxel de dispositivo (layout.ts). */
     top: number;
     left: number;
     width: number;
     height: number;
-    /** Píxeles de dispositivo por punto PDF, a resolución completa. */
+    /** Píxeles de dispositivo por punto PDF, a resolución completa (con el tope de la base). */
     scale: number;
     /** Lo mismo, a baja resolución (como mucho 1 MP). */
     lowScale: number;
     /** Lo que debe guardar el lienzo (layout.ts, `resolutionFor`). */
     resolution: Resolution;
+    /** La escala de pantalla pasa del tope de la base: encima van teselas (tiles.ts). */
+    tiled?: boolean;
+    /** Escala de pantalla, sin tope: la de las teselas. */
+    tileScale?: number;
+    tiles?: Tile[];
+    dpr?: number;
     onpainted?: (index: number) => void;
+    onlink?: (target: LinkTarget) => void;
   } = $props();
 
   let canvasEl: HTMLCanvasElement | undefined;
   let status = $state<'pending' | 'painted' | 'error'>('pending');
-  /** Lo que guarda el lienzo ahora, y a qué escala. */
+  /** Lo que guarda el lienzo ahora, y a qué escala y con qué giro. */
   let held = $state<Resolution>('none');
   let heldScale = 0;
+  let heldRotation: Rotation = 0;
 
   function draw(canvas: HTMLCanvasElement, page: RenderedPage) {
     // El lienzo mide lo que el mapa de bits: con la caja de layout.ts, CSS × devicePixelRatio, y el
@@ -63,12 +91,13 @@
   }
 
   // Pinta a la resolución pedida (tasks.md, «Pintado a zum alto»), y vuelve a pintar si cambia la
-  // escala (otra pantalla). Mientras llega el nuevo mapa de bits, se ve el anterior, sin parpadeo.
+  // escala (zum, otra pantalla) o el giro. Mientras llega el nuevo mapa de bits, se ve el anterior.
   $effect(() => {
     const canvas = canvasEl;
     if (!canvas) return;
     const want = resolution;
     const target = want === 'full' ? scale : lowScale;
+    const turn = rotation;
     const has = untrack(() => held);
     if (want === 'none') {
       // En reposo, lo que no se ve suelta sus píxeles.
@@ -79,16 +108,20 @@
       return;
     }
     // La baja resolución solo sirve para rebajar una página que tenía la completa; sin nada, se queda
-    // sin nada hasta que haga falta verla.
-    if (want === 'low' && has !== 'full') return;
-    if (has === want && heldScale === target) return;
+    // sin nada hasta que haga falta verla. Con teselas sí se pinta: es la base que queda bajo ellas en
+    // reposo, y nunca se ve en blanco una tesela que falte.
+    if (want === 'low' && has !== 'full' && !tiled) return;
+    if (has === want && heldScale === target && heldRotation === turn) return;
     const controller = new AbortController();
-    engine.render(id, index, target, controller.signal, want === 'full' ? 'high' : 'low').then(
+    // Con teselas, la base ampliada solo cubre lo que aún no tiene tesela: va después de ellas.
+    const priority = want === 'full' && !untrack(() => tiled) ? 'high' : 'low';
+    engine.render(id, index, target, { signal: controller.signal, priority, rotation: turn }).then(
       (rendered) => {
         // Llegó tarde (página desmontada o pintado cancelado): los píxeles vuelven al Worker.
         if (controller.signal.aborted) return engine.recycle(rendered.pixels);
         draw(canvas, rendered);
         heldScale = target;
+        heldRotation = turn;
         held = want;
         status = 'painted';
         if (want === 'full') onpainted?.(index);
@@ -107,6 +140,33 @@
     if (!canvas) return;
     return () => clear(canvas);
   });
+
+  // Enlaces de la página (F-03): se leen al montarla. Los que no son ir a un destino ni una URI
+  // admitida no tienen elemento: no se pueden pulsar.
+  // Sin proxy: el destino de un enlace va al Worker, y postMessage no clona un Proxy.
+  let links = $state.raw<PageLink[]>([]);
+  $effect(() => {
+    const controller = new AbortController();
+    engine.links(id, index, controller.signal).then(
+      (list) => {
+        if (!controller.signal.aborted) links = list.filter(usable);
+      },
+      () => {
+        // Sin enlaces legibles, la página se ve igual.
+      },
+    );
+    return () => controller.abort();
+  });
+
+  function usable(link: PageLink): boolean {
+    if (link.target.kind === 'internal') return true;
+    return link.target.kind === 'uri' && externalUrl(link.target.uri) !== null;
+  }
+
+  function linkLabel(target: LinkTarget): string {
+    if (target.kind === 'internal') return t('link.internal', { number: target.dest.page + 1 });
+    return t('link.external', { url: target.kind === 'uri' ? (externalUrl(target.uri) ?? '') : '' });
+  }
 </script>
 
 <div
@@ -114,14 +174,33 @@
   data-page={index + 1}
   data-state={status}
   data-resolution={held}
+  data-tile-scale={tiled ? tileScale : undefined}
   style:top="{top}px"
   style:left="{left}px"
   style:width="{width}px"
   style:height="{height}px"
-  role="img"
+  role="group"
   aria-label={t('page.label', { number: index + 1 })}
 >
-  <canvas bind:this={canvasEl}></canvas>
+  <canvas bind:this={canvasEl} class="base" aria-hidden="true"></canvas>
+  {#if tiled}
+    {#each tiles as tile (`${tileScale}:${rotation}:${tile.key}`)}
+      <TileView {engine} {id} {index} {tile} scale={tileScale} {rotation} {dpr} />
+    {/each}
+  {/if}
+  {#each links as link, k (k)}
+    {@const box = rotateArea(link.area, rotation)}
+    <button
+      type="button"
+      class="link"
+      style:left="{box.left * 100}%"
+      style:top="{box.top * 100}%"
+      style:width="{(box.right - box.left) * 100}%"
+      style:height="{(box.bottom - box.top) * 100}%"
+      aria-label={linkLabel(link.target)}
+      onclick={() => onlink?.(link.target)}
+    ></button>
+  {/each}
   {#if status === 'error'}
     <p class="failure">{t('error.page', { number: index + 1 })}</p>
   {/if}
@@ -154,12 +233,26 @@
     inset: 0;
     background: #fff;
   }
-  canvas {
+  .base {
     position: relative;
     z-index: 1;
     display: block;
     width: 100%;
     height: 100%;
+  }
+  /* Zona pulsable de un enlace: transparente, encima de la página y de las teselas. */
+  .link {
+    position: absolute;
+    z-index: 3;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+  }
+  .link:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
   .failure {
     position: absolute;

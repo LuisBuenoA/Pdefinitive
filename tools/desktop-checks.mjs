@@ -15,8 +15,8 @@
 //   d01-lectura (CA22)     read_file con una ruta no elegida falla; con la del argumento, lee
 //   d01-escritura (CA17)   write_atomic a una ruta no elegida falla sin crear ni tocar nada; a la
 //                          del argumento, escribe
-//   recientes (CA12)       página 3, cerrar la ventana y relanzar: el reciente abre sin diálogo y
-//                          en su posición
+//   recientes (CA12)       página 3 a 150 %, cerrar la ventana y relanzar: el reciente abre sin
+//                          diálogo, en su posición y a 150 %
 //   d01-recientes (CA22)   tras relanzar, read_file con la ruta de un reciente lee
 //   reciente-borrado (CA12) un reciente que ya no está da un aviso y sale de la lista
 //   datos-corruptos (CA12) un recent.json y un settings.json ilegibles no impiden arrancar
@@ -110,6 +110,18 @@ const writeTo = (page, path, bytes) =>
 const activeTab = (page) => page.getByRole('tab', { selected: true });
 const tabNames = async (page) => (await page.getByRole('tab').allInnerTexts()).map((n) => n.trim());
 const scrollTop = (page) => page.locator('.viewer').evaluate((v) => v.scrollTop);
+// El botón de zum muestra el valor («150 %» en español, «150%» en inglés, según el idioma del sistema).
+const ZOOM_150 = /^150\s?%$/;
+const zoomText = async (page) => (await page.locator('.zoom-button').innerText()).trim();
+
+/** Elige 150 % en la lista del zum (CA12 con el zum, T-27). */
+async function zoomTo150(page) {
+  await page.locator('.zoom-button').click();
+  const list = page.locator('.zoom-root .list');
+  await list.getByRole('button', { name: ZOOM_150 }).click();
+  await list.waitFor({ state: 'detached', timeout: 5000 });
+  await until(async () => ZOOM_150.test(await zoomText(page)), 5000, 'el zum no llegó a 150 %');
+}
 
 /** Deja arriba la página `number` (desde 1), más `extra` px, montándola si hace falta. */
 async function scrollToPage(page, number, extra) {
@@ -288,10 +300,12 @@ async function checks() {
       return { existing, missing, argument };
     });
 
-    // --- Recientes: página 3, cerrar la ventana y relanzar ---
+    // --- Recientes: página 3 a 150 %, cerrar la ventana y relanzar ---
     let top = 0;
     await check('recientes', 'CA12', async () => {
       await page.getByRole('tab', { name: 'uno.pdf' }).click();
+      await page.locator('[data-page="1"][data-state="painted"]').waitFor({ timeout: 15_000 });
+      await zoomTo150(page);
       await page.locator('[data-page="1"][data-state="painted"]').waitFor({ timeout: 15_000 });
       top = await scrollToPage(page, 3, 25);
       // Sin esperar al guardado tras dejar de desplazarse (500 ms): lo guarda el cierre.
@@ -305,6 +319,11 @@ async function checks() {
       const saved = JSON.parse(readFileSync(join(dataDir, 'recent.json'), 'utf8'));
       const entry = saved.entries.find((e) => e.name === 'uno.pdf');
       assert(entry?.position?.page === 2, `posición guardada al cerrar: ${JSON.stringify(entry?.position)}`);
+      const zoom = entry.position.zoom;
+      assert(
+        zoom?.mode === 'percent' && zoom.percent === 150,
+        `zum guardado al cerrar: ${JSON.stringify(zoom)}`,
+      );
 
       const relaunched = await start([]);
       const again = await connect(relaunched);
@@ -341,7 +360,9 @@ async function checks() {
         current = await scrollTop(page);
       }
       assert(Math.abs(current - top) <= 1, `desplazamiento ${current}, esperado ${top}`);
-      return { scroll_top: current, expected: top };
+      const zoom = await zoomText(page);
+      assert(ZOOM_150.test(zoom), `zum al reabrir: ${zoom}`);
+      return { scroll_top: current, expected: top, zoom };
     });
 
     await check('reciente-borrado', 'CA12', async () => {

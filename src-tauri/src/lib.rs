@@ -322,6 +322,37 @@ fn close_window(window: tauri::Window) {
     let _ = window.destroy();
 }
 
+/// Enlaces externos (spec, F-03): solo `http`, `https` y `mailto`, con las mismas reglas que
+/// `externalUrl` de la interfaz (src/platform/external.ts), que ya los normaliza. Se vuelve a
+/// comprobar aquí: esta orden es lo único que llega al navegador del sistema.
+fn openable_url(url: &str) -> Option<&str> {
+    let unsafe_char = |c: char| {
+        let c = c as u32;
+        c <= 0x20 || (0x7f..=0xa0).contains(&c) || c == 0x2028 || c == 0x2029 || c == 0xfffd
+    };
+    if url.is_empty() || url.chars().any(unsafe_char) {
+        return None;
+    }
+    let lower = url.to_ascii_lowercase();
+    let rest = ["https://", "http://", "mailto:"]
+        .iter()
+        .find_map(|scheme| lower.strip_prefix(scheme))?;
+    // Con algo detrás del esquema: el host en http y https, la dirección en mailto.
+    let first = rest.chars().next()?;
+    if lower.starts_with("http") && matches!(first, '/' | '?' | '#' | '\\') {
+        return None;
+    }
+    Some(url)
+}
+
+/// Abre en el navegador del sistema un enlace que la interfaz ya confirmó con el usuario. La app no
+/// hace la petición (RNF-04).
+#[tauri::command]
+fn open_external(url: String) -> Result<(), String> {
+    let url = openable_url(&url).ok_or_else(|| "Enlace no admitido.".to_string())?;
+    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
 /// Carpeta de datos (ADR-004): la de la app que da Tauri. `PDEFINITIVE_DATA_DIR` la cambia, para que
 /// las comprobaciones de escritorio no toquen la del usuario.
 fn data_dir(app: &AppHandle) -> PathBuf {
@@ -384,7 +415,8 @@ pub fn run() {
             forget_recent,
             read_settings,
             save_settings,
-            close_window
+            close_window,
+            open_external
         ])
         .run(tauri::generate_context!())
         .expect("error al arrancar Pdefinitive");
@@ -393,6 +425,42 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_external_accepts_only_http_https_and_mailto() {
+        for ok in [
+            "https://example.org/ruta?x=1",
+            "http://example.org/",
+            "HTTPS://example.org/",
+            "mailto:alguien@example.org",
+        ] {
+            assert_eq!(openable_url(ok), Some(ok), "{ok}");
+        }
+        for bad in [
+            "file:///C:/Windows/win.ini",
+            "FILE:///etc/passwd",
+            "ms-msdt:/id PCWDiagnostic",
+            "ms-settings:privacy",
+            "javascript:alert(1)",
+            "JavaScript:alert(1)",
+            " javascript:alert(1)",
+            "java\tscript:alert(1)",
+            "data:text/html,x",
+            "pdefinitive-prueba:abc",
+            "vbscript:msgbox(1)",
+            "ftp://example.org",
+            "https://exa mple.org",
+            "https://example.org/\nmal",
+            "ht\ttps://example.org",
+            "https://",
+            "https:///sin-host",
+            "mailto:",
+            "//example.org",
+            "",
+        ] {
+            assert_eq!(openable_url(bad), None, "{bad:?}");
+        }
+    }
 
     const ORIGINAL: &[u8] = b"%PDF-1.7 original \x00\xff bytes";
 

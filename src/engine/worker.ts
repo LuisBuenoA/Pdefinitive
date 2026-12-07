@@ -62,14 +62,27 @@ async function execute(c: Core, p: OpRequest): Promise<[unknown, Transferable[]]
       // reutilizado si la interfaz devolvió uno del mismo tamaño, y se transfieren sin copiar. Nada de
       // ImageBitmap: probado en H0, uno nacido en la GPU dispara la memoria de WebView2, y uno en
       // memoria normal obliga a dos copias más en el hilo principal para llegar al lienzo.
-      const full = a.priority !== 'low';
+      // Solo una página entera a resolución completa fija el límite de los búferes guardados: una
+      // tesela no (si no, lo bajaría a dos teselas y tiraría los de las páginas).
+      const full = a.priority !== 'low' && !a.clip;
       const { width, height, pixels } = c.render(
         a.id,
         a.page,
         a.scale,
         (bytes) => new Uint8ClampedArray(spare.take(bytes, full)),
+        { rotation: a.rotation, clip: a.clip },
       );
       return [{ width, height, pixels: pixels.buffer }, [pixels.buffer]];
+    }
+    case 'outline':
+      return [c.outline((p.args as Operations['outline'][0]).id), []];
+    case 'links': {
+      const a = p.args as Operations['links'][0];
+      return [c.links(a.id, a.page), []];
+    }
+    case 'locate': {
+      const a = p.args as Operations['locate'][0];
+      return [c.locate(a.id, a.dest), []];
     }
     case 'createHighlight': {
       const a = p.args as Operations['createHighlight'][0];

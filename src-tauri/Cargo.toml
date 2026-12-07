@@ -20,6 +20,9 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 # Instancia única en Windows y Linux (spec 001, F-01). Apache-2.0 OR MIT.
 tauri-plugin-single-instance = "2"
+# Abrir http, https y mailto en el navegador del sistema (spec 001, F-03), solo desde la orden
+# `open_external`: sin paquete npm ni permiso de la interfaz. Apache-2.0 OR MIT.
+tauri-plugin-opener = "2"
 # Ya están en el árbol de Tauri: no añaden ningún crate nuevo.
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }

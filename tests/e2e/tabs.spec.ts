@@ -8,10 +8,12 @@ import {
   openPdf,
   pdfPage,
   scrollToPage,
+  setZoom,
   tabState,
   test,
   viewer,
   waitPainted,
+  zoomButton,
   type HarnessWindow,
 } from './base';
 
@@ -84,6 +86,37 @@ test('CA10: three PDFs, switching keeps each page; only the active tab has pages
   await expect(page.locator('[data-page]')).toHaveCount(0);
 });
 
+test('CA10: switching tabs with a click or the shortcut, each keeps its zoom and its rotation', async ({
+  page,
+  tmp,
+}) => {
+  await page.goto('/?harness');
+  const files = ['uno.pdf', 'dos.pdf', 'tres.pdf'].map((n) => fixtureCopy(tmp, 'varias-paginas.pdf', n));
+  for (const file of files) await openPainted(page, file);
+  await setZoom(page, '200 %');
+  await viewer(page).focus();
+  await page.keyboard.press('r');
+  await page.getByRole('tab', { name: 'dos.pdf' }).click();
+  await waitPainted(page, 1);
+  await setZoom(page, 'Ajustar a la página');
+  await previousTab(page);
+
+  const expectTab = async (name: string, zoom: string, rotation: string) => {
+    expect((await tabState(page)).active).toBe(name);
+    await expect(zoomButton(page)).toHaveText(zoom);
+    await expect(viewer(page)).toHaveAttribute('data-rotation', rotation);
+  };
+  await expectTab('uno.pdf', 'Ancho', '0');
+  await nextTab(page);
+  await expectTab('dos.pdf', 'Página', '0');
+  await nextTab(page);
+  await expectTab('tres.pdf', '200 %', '90');
+  await page.getByRole('tab', { name: 'uno.pdf' }).click();
+  await expectTab('uno.pdf', 'Ancho', '0');
+  await page.getByRole('tab', { name: 'tres.pdf' }).click();
+  await expectTab('tres.pdf', '200 %', '90');
+});
+
 test('CA1: opening a file that is already open activates its tab', async ({ page, tmp }) => {
   await page.goto('/');
   const a = fixtureCopy(tmp, 'varias-paginas.pdf', 'a.pdf');
@@ -96,7 +129,7 @@ test('CA1: opening a file that is already open activates its tab', async ({ page
   await expect(pdfPage(page, 1)).toHaveAttribute('data-state', 'painted');
 });
 
-test('the bar: 40 px, the active tab with a 2 px accent stripe on top, and nothing else fixed but the menu', async ({
+test('the bar: 40 px, the active tab with a 2 px accent stripe on top, and nothing else fixed but zoom and the menu', async ({
   page,
   tmp,
 }) => {
@@ -120,13 +153,14 @@ test('the bar: 40 px, the active tab with a 2 px accent stripe on top, and nothi
   expect(active.width).toBe('2px');
   expect(active.color).toBe(hexToRgb(accent));
   expect((await stripe('uno.pdf')).color).not.toBe(hexToRgb(accent));
-  // Constitución §4: en la barra, las pestañas (cada una con su ×) y el menú. «Abrir» ya no está.
+  // Constitución §4: en la barra, las pestañas (cada una con su ×), el zum (con documento, «Interfaz
+  // nueva» de la spec) y el menú. «Abrir» ya no está.
   await expect(bar.getByRole('button', { name: /^Abrir/ })).toHaveCount(0);
   await expect(bar.getByRole('tab')).toHaveCount(2);
   const buttons = await bar
     .getByRole('button')
     .evaluateAll((els) => els.map((e) => e.getAttribute('aria-label') ?? e.textContent?.trim()));
-  expect(buttons.sort()).toEqual(['Cerrar «dos.pdf»', 'Cerrar «uno.pdf»', 'Menú'].sort());
+  expect(buttons.sort()).toEqual(['Cerrar «dos.pdf»', 'Cerrar «uno.pdf»', 'Zum: Ancho', 'Menú'].sort());
 });
 
 function hexToRgb(hex: string): string {

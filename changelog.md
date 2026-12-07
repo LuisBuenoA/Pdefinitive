@@ -1,5 +1,57 @@
 # Changelog
 
+## 2026-12-07 — H1, tramo 2: Ver y navegar (F-02, F-03; T-16 a T-27)
+
+**Hecho.**
+- Spec: CA4 por encima del tope de la base (decisión del arquitecto con el mantenedor), anotado en los cambios posteriores a la aprobación. Como mucho 300 ms después de parar, la zona visible coincide con el render del motor, sin costuras; en Chromium a 300 % y 400 %, con devicePixelRatio 1,5 y 2.
+- Motor: pintado con giro y por regiones (`clip`), índice (`outline`) y enlaces con su área (`links`). Fixtures `indice.pdf` y `enlaces.pdf`.
+- Zum (`zoom.ts`), con el aspecto de la maqueta:
+  - un solo botón con el valor, que abre la lista: ajustar al ancho, ajustar a la página, 50–400 % y un porcentaje escrito (25–400 %);
+  - Ctrl++ y Ctrl+−, y Ctrl+rueda anclado en el puntero;
+  - pellizco: Ctrl+rueda en Chromium y Firefox, `gesture*` en WebKit y dos punteros en pantalla táctil;
+  - ajustar al ancho no pasa del 150 %, tampoco elegido desde la lista.
+- Teselas de 1.024 px de dispositivo por encima del tope. Se piden 50 ms después de parar, con margen solo si se seguía desplazando. Las visibles van con prioridad alta y la base baja. Cada tesela es exacta frente al render de su región, y la zona entera queda a ≤ 2 niveles de un render único (PDFium no es invariante a la traslación; `tasks.md`).
+- Giro (R, Shift+R y menú), Ir a página en un diálogo (Ctrl+G) y la pastilla «Página n de N». Zum y giro por pestaña; el zum se guarda en recientes.
+- Panel lateral de 232 px (F4 y menú), con Miniaturas | Índice: miniaturas virtualizadas (≤ 30 en el DOM) con la actual marcada, y el índice en árbol con teclado.
+- Enlaces (T-25):
+  - una capa sobre cada página que sigue el zum y el giro;
+  - los internos van a su destino;
+  - `http`, `https` y `mailto` piden confirmación con la URL completa. Cualquier otro esquema, Launch y JavaScript no se ejecutan nunca;
+  - la política de esquemas (`src/platform/external.ts`) es la misma en la web y en el escritorio. En el escritorio se vuelve a comprobar en Rust (`open_external`, con `tauri-plugin-opener`).
+- Nada fijo nuevo en la barra salvo el botón de zum, que la spec justifica.
+- Memoria (la medida, en `tasks.md`, «Memoria del tramo 2»):
+  - el borde y el fondo de cada miniatura son capas de un solo color, como las páginas. Con `outline` y fondo se pintaban encima del lienzo, y cada miniatura sumaba una capa con teselas;
+  - con teselas, en reposo la base de las visibles baja a 1 MP: lo nítido son las teselas de la zona visible. Vuelve al tope solo con un desplazamiento seguido de al menos 150 ms. Es la palanca de la consigna; sin ella, CA5 en alta-densidad quedaba en 427 MB de reposo.
+- `measure-desktop.mjs`: opciones `--zoom`, `--panel` y `--ca5` (400 %, panel abierto y las 1.005 miniaturas recorridas).
+- `desktop-checks.mjs`: `recientes` y `recientes-sin-dialogo` (CA12) a 150 %. Al cerrar se guarda el zum, y al reabrir desde el reciente sigue a 150 % en la misma posición.
+- E2E nuevos: `view`, `tiles`, `panel`, `links` y el recorrido `tramo2`. `tabs` cubre CA10 con zum y giro, y `recents`, CA12 a 150 %. CA5 a 400 %: 50 páginas seguidas en Chromium y 15 en Firefox y WebKit.
+- Dependencias nuevas (Rust): `tauri-plugin-opener` 2.7.3 (Apache-2.0 OR MIT), `open` 5.4.5, `is-wsl` 0.4.0 e `is-docker` 0.2.0 (MIT). Ninguna de JS.
+- WSL: borrada la copia `~/pdef-ci`. Quedan Node 24 (`~/.local/node24`) y el Firefox de Playwright, para CA19.
+
+**Probado.** Todo enchufado.
+- `pnpm test:rapido`: 175/175. `cargo test`: `open_external` solo acepta `http`, `https` y `mailto`.
+- CA4 por encima del tope (`tiles.spec.ts`, 5 repeticiones de las 4 combinaciones): nítida entre 103 y 196 ms, con el plazo en 300.
+- `pnpm test`, con 6,0 GB libres:
+  - la primera pasada falló, en 536 s. Los 153 tests de Playwright terminaron (135 OK y 18 saltados, ninguno sin acabar), pero el cierre de los workers se colgó hasta agotar el `globalTimeout` de 420 s;
+  - la segunda, con 5,7 GB libres: todo OK en 297 s (Playwright 184 s);
+  - la tercera, con 6,1 GB libres, tras pasar CA5 a 50 páginas en Chromium y añadir el zum a CA12 en el escritorio: todo OK en 305 s. Playwright tardó 192 s (135 OK y 18 saltados) y el escritorio pasó 13/13.
+- `pnpm test:memoria`, con 5,7 GB libres: OK en 543 s.
+- Memoria en MB (reposos a 60 s):
+
+  | Medida | Configuración | Picos 1/2/3 | Reposo 1 / final | Límite |
+  |---|---|---|---|---|
+  | `test:memoria` | pc | 319 / 288 / 299 | 216 / 217 | pico < 700, reposo < 400 |
+  | `test:memoria` | alta-densidad | 530 / 477 / 507 | 323 / 319 | pico < 700, reposo < 400 |
+  | CA5 (`--ca5 --pages 60`) | pc | 550 / 479 / 502 | 296 / 289 | pico < 700, reposo < 400 |
+  | CA5 (`--ca5 --pages 60`) | alta-densidad | 590 / 569 / 616 | 376 / 370 | pico < 700, reposo < 400 |
+  | Panel abierto (`--panel`) | alta-densidad | 570 / 510 / 512 | 355 / 350 | objetivo ≤ 370 |
+
+**Queda abierto.**
+- A mano, en el escritorio: el pellizco en un trackpad (CA4), que un enlace externo aceptado se abra en el navegador del sistema (CA7) y la revisión visual del zum y del panel.
+- El cuelgue al cerrar los workers de Playwright no se reprodujo aislado (enlaces en WebKit, 4 repeticiones, sale bien). Quedó vivo un `WebKitWebProcess` de una pasada anterior, atascado a medio terminar: `taskkill` no puede con él.
+- CA5 en alta-densidad pasa con 30 MB de margen en el reposo (370 frente a 400). Con el panel abierto y a zum de ajustar al ancho, el reposo queda en 350, por debajo del objetivo de 370.
+- CA4, zona entera: cada tesela es exacta, pero la zona compuesta se queda a ≤ 2 niveles del render único de toda la zona, no a 0. Es la interpretación de `tasks.md`, porque PDFium no es invariante a la traslación.
+
 ## 2026-12-06 — H1, tramo 1: cierre
 
 **Hecho.**

@@ -1,12 +1,24 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { EngineError, type DocumentId, type Engine, type Size } from '../engine/engine';
+  import { onMount, tick } from 'svelte';
+  import {
+    EngineError,
+    type DocumentId,
+    type Engine,
+    type LinkTarget,
+    type OutlineItem,
+    type Rotation,
+    type Size,
+  } from '../engine/engine';
   import { documentIdentity, restoreFor, sameDocumentElsewhere, type Zoom } from '../platform/appdata';
+  import { externalUrl } from '../platform/external';
   import { ReadError, type OpenedFile, type Platform, type RecentFile } from '../platform/platform';
   import EmptyScreen from './EmptyScreen.svelte';
+  import GoToDialog from './GoToDialog.svelte';
   import { i18n, t, type Values } from './i18n/i18n.svelte';
+  import LinkDialog from './LinkDialog.svelte';
   import { MARK_FIRST_PAGE, MARK_OPEN, MEASURE_FIRST_PAGE } from './marks';
   import Menu from './Menu.svelte';
+  import SidePanel, { type PanelView } from './panel/SidePanel.svelte';
   import PasswordDialog from './PasswordDialog.svelte';
   import { createDebouncedSaver } from './position';
   import { isMac, keyLabel, matchShortcut } from './shortcuts';
@@ -21,7 +33,10 @@
     type Tabs,
   } from './tabs';
   import { applyTheme } from './theme/apply';
+  import { nextRotation } from './viewer/rotation';
   import Viewer from './viewer/Viewer.svelte';
+  import { DEFAULT_ZOOM } from './viewer/zoom';
+  import ZoomControl from './ZoomControl.svelte';
 
   let {
     platform,
@@ -41,7 +56,8 @@
     identity: string;
     /** Posición en vivo: se lee al cambiar de pestaña y al guardar. No redibuja. */
     place: Place | null;
-    zoom: Zoom;
+    /** Zum y giro de la pestaña (F-02, F-06): estado reactivo, la vista los sigue. */
+    view: { zoom: Zoom; rotation: Rotation };
   }
 
   interface Notice {
@@ -74,6 +90,14 @@
   /** La siguiente vista que se monte toma el foco (al abrir y al cambiar de pestaña con el teclado). */
   let focusViewer = false;
   let nextUid = 1;
+  /** Panel lateral (F-03): de la app, plegado al arrancar; su vista se conserva al cambiar de documento. */
+  let panelOpen = $state(false);
+  let panelView = $state<PanelView>('thumbnails');
+  /** Página actual de la vista (desde 0): la miniatura marcada y el valor de partida de Ir a página. */
+  let currentPage = $state(0);
+  let goToOpen = $state(false);
+  /** Enlace externo que espera confirmación (F-03). */
+  let pendingLink = $state<string | null>(null);
   let firstPainted = true;
   /** Claves que se están abriendo, para no abrir dos veces el mismo fichero a la vez. No se pinta. */
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- no es estado de la interfaz
@@ -81,6 +105,12 @@
 
   const openKey = $derived(keyLabel('open', platform.kind, i18n.locale, { mac }));
   const closeKey = $derived(keyLabel('closeTab', platform.kind, i18n.locale, { mac }));
+  const viewKeys = $derived({
+    goToPage: keyLabel('goToPage', platform.kind, i18n.locale, { mac }),
+    togglePanel: keyLabel('togglePanel', platform.kind, i18n.locale, { mac }),
+    rotateRight: keyLabel('rotateRight', platform.kind, i18n.locale, { mac }),
+    rotateLeft: keyLabel('rotateLeft', platform.kind, i18n.locale, { mac }),
+  });
 
   // Tema: el del sistema hasta que lleguen los ajustes guardados (F-08 los cambia desde el menú).
   let stopTheme = applyTheme('system');
@@ -99,7 +129,8 @@
       .updateRecent(tab.key, {
         identity: tab.identity,
         pageCount: tab.sizes.length,
-        position: { page: place.page, offset: place.offset, zoom: tab.zoom },
+        // Una copia sin el proxy del estado: IndexedDB no puede guardar un Proxy.
+        position: { page: place.page, offset: place.offset, zoom: $state.snapshot(tab.view.zoom) },
       })
       .catch(() => {});
   }
@@ -172,6 +203,7 @@
     for (const key of forget) await platform.forgetRecent(key).catch(() => {});
     captureActive();
     saver.flush();
+    const view = $state({ zoom: position?.zoom ?? DEFAULT_ZOOM, rotation: 0 as Rotation });
     const tab: Tab = {
       uid: nextUid++,
       key: file.key,
@@ -180,7 +212,7 @@
       sizes,
       identity,
       place: position && { page: position.page, offset: position.offset },
-      zoom: position?.zoom ?? { mode: 'width' },
+      view,
     };
     focusViewer = true;
     tabs = openTab(tabs, tab).tabs;
@@ -329,10 +361,73 @@
     return focus;
   }
 
+  // --- Ver y navegar (F-02, F-03) ---
+
+  /** Zum de la pestaña: se guarda con la posición (F-07). */
+  function setZoom(tab: Tab, zoom: Zoom): void {
+    tab.view.zoom = zoom;
+    saver.schedule(tab);
+  }
+
+  function rotate(step: 1 | -1): void {
+    if (active) active.view.rotation = nextRotation(active.view.rotation, step);
+  }
+
+  function togglePanel(): void {
+    if (active) panelOpen = !panelOpen;
+  }
+
+  function openGoTo(): void {
+    if (active) goToOpen = true;
+  }
+
+  /** Cierra un diálogo de la vista y devuelve el foco al área de lectura. */
+  async function backToViewer(): Promise<void> {
+    await tick();
+    viewer?.focus();
+  }
+
+  function goToPage(index: number): void {
+    goToOpen = false;
+    viewer?.goToPage(index);
+    void backToViewer();
+  }
+
+  function onBookmark(item: OutlineItem): void {
+    const tab = active;
+    if (!tab || !item.dest) return; // un marcador sin destino no hace nada
+    engine.locate(tab.docId, item.dest).then(
+      (place) => {
+        if (active === tab) viewer?.goToPlace(place);
+      },
+      () => {},
+    );
+  }
+
+  /** Un enlace externo de una página: solo `http`, `https` y `mailto`, y solo tras confirmarlo. */
+  function onLink(target: LinkTarget): void {
+    if (target.kind !== 'uri') return; // lanzar un programa, JavaScript…: nunca (spec, F-03)
+    pendingLink = externalUrl(target.uri);
+  }
+
+  function openLink(): void {
+    const url = pendingLink;
+    pendingLink = null;
+    // En el mismo gesto del usuario: el navegador no bloquea la pestaña nueva.
+    if (url) platform.openExternal(url).catch(() => {});
+    void backToViewer();
+  }
+
+  function cancelLink(): void {
+    pendingLink = null;
+    void backToViewer();
+  }
+
   // --- Teclado (tabla de atajos, T-09) ---
 
   function onKeyDown(event: KeyboardEvent) {
-    if (passwordFor || event.defaultPrevented) return; // con un diálogo modal, ningún atajo de la app
+    // Con un diálogo modal, ningún atajo de la app.
+    if (passwordFor || goToOpen || pendingLink || event.defaultPrevented) return;
     const target = event.target instanceof Element ? event.target : null;
     const where = target?.closest('.viewer') ? 'reader' : 'app';
     switch (matchShortcut(event, platform.kind, where, { mac })) {
@@ -351,6 +446,31 @@
       case 'previousTab':
         event.preventDefault();
         cycle(-1);
+        break;
+      // Sin el zum propio del navegador, haya o no documento.
+      case 'zoomIn':
+        event.preventDefault();
+        viewer?.zoomStep(1);
+        break;
+      case 'zoomOut':
+        event.preventDefault();
+        viewer?.zoomStep(-1);
+        break;
+      case 'goToPage':
+        event.preventDefault();
+        openGoTo();
+        break;
+      case 'togglePanel':
+        event.preventDefault();
+        togglePanel();
+        break;
+      case 'rotateRight':
+        event.preventDefault();
+        rotate(1);
+        break;
+      case 'rotateLeft':
+        event.preventDefault();
+        rotate(-1);
         break;
     }
   }
@@ -464,15 +584,23 @@
         </div>
       {/each}
     </div>
+    {#if active}
+      {@const tab = active}
+      <ZoomControl zoom={tab.view.zoom} onchange={(zoom) => setZoom(tab, zoom)} />
+    {/if}
     <Menu
       {recents}
       {openKey}
       {closeKey}
+      {viewKeys}
       canClose={active !== null}
       onshow={refreshRecents}
       onopen={openDialog}
       onrecent={openRecent}
       onclosetab={() => active && close(active.uid)}
+      ongotopage={openGoTo}
+      ontogglepanel={togglePanel}
+      onrotate={rotate}
     />
   </header>
 
@@ -490,6 +618,18 @@
   <main class="main">
     {#if active}
       {@const tab = active}
+      {#if panelOpen}
+        <SidePanel
+          {engine}
+          id={tab.docId}
+          sizes={tab.sizes}
+          rotation={tab.view.rotation}
+          current={currentPage}
+          bind:view={panelView}
+          onpage={(index) => viewer?.goToPage(index)}
+          onbookmark={onBookmark}
+        />
+      {/if}
       {#key tab.uid}
         <Viewer
           bind:this={viewer}
@@ -497,10 +637,15 @@
           id={tab.docId}
           name={tab.name}
           sizes={tab.sizes}
+          zoom={tab.view.zoom}
+          rotation={tab.view.rotation}
           initial={tab.place}
           autofocus={takeFocusFlag()}
           onpainted={onPainted}
           onposition={(place) => onPosition(tab, place)}
+          onzoom={(zoom) => setZoom(tab, zoom)}
+          onpage={(index) => (currentPage = index)}
+          onlink={onLink}
         />
       {/key}
     {:else}
@@ -520,6 +665,27 @@
   {#key passwordFor}
     <PasswordDialog name={passwordFor.name} onsubmit={tryPassword} oncancel={cancelPassword} />
   {/key}
+{/if}
+
+{#if goToOpen && active}
+  <GoToDialog
+    count={active.sizes.length}
+    current={currentPage + 1}
+    ongo={goToPage}
+    oncancel={() => {
+      goToOpen = false;
+      void backToViewer();
+    }}
+  />
+{/if}
+
+{#if pendingLink}
+  <LinkDialog
+    url={pendingLink}
+    desktop={platform.kind === 'desktop'}
+    onopen={openLink}
+    oncancel={cancelLink}
+  />
 {/if}
 
 <style>
@@ -645,7 +811,7 @@
   .main {
     position: relative;
     display: flex;
-    flex-direction: column;
+    flex-direction: row;
     flex: 1;
     min-height: 0;
   }

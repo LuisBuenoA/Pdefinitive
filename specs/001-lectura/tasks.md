@@ -67,15 +67,27 @@ Se pinta una base de cada página con un tope de resolución y, a zum alto, tese
   - las demás montadas, a baja resolución (como mucho 1 MP) o sin nada: la baja solo rebaja una página que tenía la completa y dejó de verse; una que no tenía nada sigue sin nada hasta que haga falta;
   - en reposo (1 s sin desplazamiento), todo menos lo visible suelta su lienzo;
   - una página que se vuelve visible se repinta a resolución completa y está nítida como mucho 200 ms después de parar; al desplazarse a velocidad normal no se ve baja resolución, porque la siguiente ya está precargada;
+  - con teselas de detalle (zum por encima del tope), en reposo la base de las visibles baja a baja resolución: lo nítido son las teselas de la zona visible, no la página entera. Vuelve al tope solo con un desplazamiento seguido de al menos 150 ms; en un salto o un desplazamiento corto, las teselas llegan antes y la base al tope solo las retrasaría. Es la palanca de memoria acordada para el tramo 2 (ver «Memoria del tramo 2»);
   - en el Worker, los pintados a baja resolución esperan a que no quede otra petición en la cola;
   - cada página lleva `data-resolution` (`full`, `low` o `none`). Lo ejercen `resolution.spec.ts` (los tres navegadores: en reposo, solo las visibles tienen el lienzo a resolución completa y la siguiente se precarga) y `pnpm test:memoria` (páginas a resolución completa en reposo y tiempo hasta verse nítida).
 - **Teselas de detalle:** si la página, a escala de pantalla, pasa del tope:
   - la base se pinta en el tope y se ve ampliada;
-  - encima van teselas nítidas de 1.024 × 1.024 px de dispositivo, que cubren solo la parte visible de la página, más media pantalla de margen;
-  - se piden al parar el desplazamiento o el zum (unos 150 ms), las obsoletas se cancelan y todas se descartan al cambiar de escala.
-- **Presupuesto:** base de 8,5 MP como mucho por página a resolución completa (las visibles y, al desplazarse, la siguiente), 1 MP por cada otra página montada (≤ 10 en el DOM), más teselas que cubren como mucho dos veces la pantalla. En reposo, solo las visibles. No depende del zum ni del documento (RNF-03).
+  - encima van teselas nítidas de 1.024 × 1.024 px de dispositivo, en una rejilla fija del mapa de bits de la página a escala de pantalla. Cubren la parte visible de la página y, desde que se para hasta el reposo, media pantalla de margen por encima y por debajo (de la más cercana a la más lejana, dentro del presupuesto). En reposo, solo la parte visible;
+  - se piden unos 50 ms después de parar el desplazamiento o el zum, primero las que se ven; las obsoletas se cancelan y todas se descartan al cambiar de escala o de giro. El margen se decide al parar: si se pidiera al empezar a desplazarse, las del margen de la vista anterior ocuparían el Worker justo antes de las nuevas. Con 100 ms y ese defecto, a 400 % con `devicePixelRatio` 1,5 la zona tardaba 384 ms; con 50 ms y el margen al parar, 126–220 ms en 20 pasadas de las cuatro combinaciones de CA4 (Chromium, dos workers);
+  - mientras hay teselas, la base ampliada va con prioridad baja en el Worker: primero se pintan las teselas;
+  - como mucho 300 ms después de parar, la zona visible coincide píxel a píxel con el render directo del motor a esa escala, sin costuras: cada tesela cae en píxel de dispositivo entero, mide exactamente su mapa de bits y coincide píxel a píxel con el render del motor de su región (CA4);
+  - PDFium no es invariante a la traslación: el mismo punto, con otro origen de mapa de bits, sale con ±1–2 niveles de diferencia en los bordes suavizados. Por eso «sin costuras» se comprueba así: las teselas de la zona visible la cubren entera, sin huecos ni solapes, y juntas quedan a 2 niveles como mucho de un único render de la zona entera.
+- **Presupuesto:** base de 8,5 MP como mucho por página a resolución completa (las visibles y, al desplazarse, la siguiente), 1 MP por cada otra página montada (≤ 10 en el DOM), más teselas que cubren como mucho dos veces la pantalla. En reposo, solo las visibles; con teselas, solo las de la zona visible y la base a 1 MP. No depende del zum ni del documento (RNF-03).
+- **Memoria del tramo 2** (objetivo de diseño: reposo en alta-densidad ≤ 370 MB con el panel de miniaturas plegado y abierto; CA5: a 400 %, con el panel abierto y recorrido, pico < 700 y reposo a 60 s < 400). Medido sobre el build de release, enchufado; reposo tras el primer recorrido y reposo final, a 60 s:
+  - alta-densidad, panel plegado: 318 y 314 MB;
+  - alta-densidad, panel abierto: 366 y 361 MB. El `outline` y el fondo de cada miniatura se pintaban encima de su lienzo y cada una sumaba una capa con teselas (árbol de capas por CDP). Con borde y fondo como capas de un solo color, como las páginas: 355 y 350 MB;
+  - CA5 en alta-densidad, antes de la palanca: 430 y 427 MB, por encima de 400. Con la base al tope de las dos visibles (2 × 8,5 MP) y las teselas de la zona visible encima. Con la palanca (en reposo, la base de las páginas con teselas a 1 MP): 381 y 376 MB. El resto de las medidas de CA5, en `changelog.md`.
 - **Límites de WebKit:** ningún canvas pasa de 4.096 px de lado ni de 16.777.216 px de área. Es el límite de Safari en iOS, el más estricto de WebKit, y vale también para la fase móvil.
-- **Contrato del motor:** `render` admite una región (un rectángulo en píxeles de dispositivo) y un giro (0, 90, 180 o 270). Es una ampliación compatible del contrato de ADR-002 y ADR-007. En PDFium, `FPDF_RenderPageBitmapWithMatrix` con recorte.
+- **Contrato del motor:** `render` admite una región (un rectángulo en píxeles de dispositivo) y un giro (0, 90, 180 o 270). Es una ampliación compatible del contrato de ADR-002 y ADR-007.
+  - En PDFium, `FPDF_RenderPageBitmap` sobre un mapa de bits del tamaño de la región, con la página desplazada (origen negativo) y su giro. No `FPDF_RenderPageBitmapWithMatrix`: trunca a entero el tamaño de la página en su matriz, y la tesela no coincidía con la página entera.
+  - Cada tesela se pinta con 64 px de más por la izquierda y por arriba (si los hay) y se recorta. Sin ese margen, los glifos que cruzan el borde izquierdo o superior de la tesela salían distintos, hasta 136 niveles; con él, ninguna diferencia pasa de 2 niveles en los fixtures y el corpus, a escalas de 1,7 a 10,67 y con los cuatro giros. Cuesta un 13 % más por tesela.
+- **Enlaces:** el motor da, de cada enlace, su caja en la página mostrada (fracciones, con su /Rotate y su caja ya aplicados) y su destino, su URI o, en las demás acciones, solo su tipo. La interfaz solo crea elemento para los internos y para los `http`, `https` y `mailto` que pasan la política (`src/platform/external.ts`); los demás no se pueden pulsar.
+- **Zum:** «ajustar al ancho» no pasa del 150 %, también si se elige en la lista, como en H0: es el modo con que se abre, y el botón muestra «Ancho» en los dos casos. Ctrl++ y Ctrl+− van al porcentaje siguiente o anterior de la lista desde el zum efectivo; la rueda multiplica el zum por e^(−0,002 × píxeles).
 
 ### Suite y medida
 - **`pnpm test`** (≤ 8 min en el PC del mantenedor; CA20 pide < 10): la rápida, build web, Playwright, licencias, build de Tauri y, en Windows, el paso «escritorio»: la fase de escritura de `measure-desktop.mjs` (guardar, red, carpeta de datos) y `desktop-checks.mjs`.
@@ -89,9 +101,11 @@ Se pinta una base de cada página con un tope de resolución y, a zum alto, tese
     - Los picos de cada recorrido siguen en el informe y cuentan contra el tope de 700 MB.
   - Por la resolución de cada página, falla también si al parar lo visible tarda más de 200 ms en estar nítido, si en reposo guarda la resolución completa una página que no se ve o si, a 1.200 px CSS/s, se ve una página sin ella. El primer medio segundo no cuenta: en reposo solo queda lo visible.
   - Anota además la fluidez de cada recorrido: cuadros (p95, máximo, de más de 50 ms), tareas largas y tiempo de las llamadas de píxeles en el hilo principal.
+  - CA5, fuera de la suite y de `test:memoria`, una vez por tramo que toque el pintado: `measure-desktop.mjs --phase performance --ca5 --pages 60`, en las dos configuraciones (con `--scale 2 --window 2880x1800` para alta-densidad). A 400 %, con el panel de miniaturas abierto y recorrido entero antes de los recorridos; solo cuentan el pico y el reposo final a 60 s.
   - Referencias, fuera de la suite: `measure-desktop.mjs --phase empty` (la app sin documento, con la misma escala y ventana: lo que cuesta WebView2 de base) y `measure-edge.mjs` (el visor de PDF de Edge con el mismo PDF, la misma vista, la misma escala y el mismo zum, y tres recorridos parecidos). Edge recorta su ventana a la pantalla; si la vista no cabe, `measure-edge.mjs` la agranda por Win32 y comprueba con una captura que pinta los píxeles de dispositivo pedidos.
 - **Reparto en Playwright:** cada criterio se ejerce al menos una vez en Chromium, Firefox y WebKit.
   - CA4: `devicePixelRatio` 1,5 en los tres; 1 y 2, solo en Chromium. El A4 a 150 % con `devicePixelRatio` 2 (2.381 × 3.368 px, 1:1), solo en Chromium y con la escala real (`--force-device-scale-factor`): con la emulada, Chromium reescala al componer los lienzos de ancho impar en píxeles de dispositivo.
+  - CA4 por encima del tope (teselas): 300 % y 400 % con `devicePixelRatio` 1,5 y 2, solo en Chromium. Se compara el contenido de las teselas que cubren la zona visible, puestas en su sitio, con el render directo del motor de esa zona.
   - CA2 de H0: el recorrido entero del PDF de 1.005 páginas, solo en Chromium (y en WebView2, con `pnpm test:memoria`); en Firefox y WebKit, las primeras 200 páginas.
 
 ### Búsqueda sin acentos (en el Worker)
@@ -373,7 +387,7 @@ D-03 sigue en pie: el gancho no puede llegar al binario que se publique (antes d
   - en el escritorio, a mano, una vez.
 
 **T-26 · Memoria a zum máximo.** Criterios: CA5.
-- Qué: un modo nuevo de `measure-desktop.mjs`, con zum máximo y el panel de miniaturas abierto y recorrido. Se ejecuta una vez, fuera de la suite.
+- Qué: un modo nuevo de `measure-desktop.mjs` (`--ca5`), con zum máximo y el panel de miniaturas abierto y recorrido. Se ejecuta una vez, fuera de la suite, en las configuraciones pc y alta-densidad.
 - Test primero: la medida misma (pico < 700 MB, reposo a 60 s < 400 MB).
 
 **T-27 · Cierre del tramo 2.** Criterios: CA4, CA5, CA6, CA7, y ya completos CA10 (página, zum y giro) y CA12 (con el zum).

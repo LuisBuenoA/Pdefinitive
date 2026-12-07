@@ -1,4 +1,4 @@
-// T-13 (spec 001): recientes y posición. CA12 en la web, salvo el zum (tramo 2, T-27).
+// T-13 y T-27 (spec 001): recientes y posición. CA12 en la web, con el zum.
 import { type Page } from '@playwright/test';
 import {
   expect,
@@ -6,11 +6,13 @@ import {
   openPainted,
   openPdf,
   scrollToPage,
+  setZoom,
   storedPage,
   tabState,
   test,
   viewer,
   waitPainted,
+  zoomButton,
   type HarnessWindow,
 } from './base';
 
@@ -54,6 +56,29 @@ test('CA12: page 3, close the tab and reload: first in recents, and it reopens o
   await page.getByRole('menuitem', { name: 'Recientes' }).click();
   await expect(page.getByRole('menuitem', { name: /varias-paginas\.pdf/ })).toBeVisible();
   await expect(page.getByRole('menuitem', { name: /otro\.pdf/ })).toBeVisible();
+});
+
+test('CA12: page 3 at 150 %, close and reload: it reopens on page 3 at 150 %', async ({ page, tmp }) => {
+  const file = fixtureCopy(tmp, 'varias-paginas.pdf');
+  await page.goto('/?harness');
+  await openPainted(page, file);
+  await setZoom(page, '150 %');
+  const top = await scrollToPage(page, 3, 40);
+  await waitPainted(page, 3);
+  await expect.poll(async () => (await savedPosition(page))?.zoom).toEqual({ mode: 'percent', percent: 150 });
+  await page.keyboard.press('Alt+W');
+  await expect.poll(() => storedPage(page, 'varias-paginas.pdf')).toBe(2);
+  await page.reload();
+
+  const recent = page.getByRole('list', { name: 'Recientes' }).getByRole('button');
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), recent.first().click()]);
+  await chooser.setFiles(file);
+  await waitPainted(page, 3);
+  await expect(zoomButton(page)).toHaveText('150 %');
+  await expect.poll(async () => Math.abs((await scrollTop(page)) - top)).toBeLessThanOrEqual(1);
+  // A 150 %, la página A4 mide 595,28 × 2 px CSS de ancho.
+  const width = await page.locator('[data-page="3"]').evaluate((el) => el.getBoundingClientRect().width);
+  expect(Math.abs(width - 595.28 * 2)).toBeLessThanOrEqual(1);
 });
 
 test('CA12: without closing anything, the saved position follows scroll stops and page hiding', async ({

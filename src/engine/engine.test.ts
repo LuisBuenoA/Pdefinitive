@@ -68,7 +68,7 @@ describe('engine client', () => {
     const { engine, workers } = setup();
     workers[0].respond({ type: 'ready' });
     const controller = new AbortController();
-    const rendering = engine.render(1, 0, 1, controller.signal);
+    const rendering = engine.render(1, 0, 1, { signal: controller.signal });
     await tick();
     const [p] = workers[0].requests();
     controller.abort();
@@ -76,7 +76,7 @@ describe('engine client', () => {
     expect(workers[0].received).toContainEqual({ type: 'cancel', num: p.num });
     // La respuesta tardía se ignora sin romper nada.
     workers[0].respond({ type: 'ok', num: p.num, result: null });
-    expect(await codeOf(engine.render(1, 0, 1, controller.signal))).toBe('cancelled');
+    expect(await codeOf(engine.render(1, 0, 1, { signal: controller.signal }))).toBe('cancelled');
   });
 
   test('painted pixels go back to the Worker without copying, also those of a late render (ADR-007)', async () => {
@@ -98,7 +98,7 @@ describe('engine client', () => {
     expect(workers[0].received).toHaveLength(count);
     // La respuesta tardía de un pintado cancelado devuelve sus píxeles.
     const controller = new AbortController();
-    const rendering = engine.render(1, 0, 1, controller.signal);
+    const rendering = engine.render(1, 0, 1, { signal: controller.signal });
     await tick();
     const [p] = workers[0].requests();
     controller.abort();
@@ -111,7 +111,7 @@ describe('engine client', () => {
   test('a low-priority render waits until no other request is queued', async () => {
     const { engine, workers } = setup();
     workers[0].respond({ type: 'ready' });
-    void engine.render(1, 0, 1, undefined, 'low');
+    void engine.render(1, 0, 1, { priority: 'low' });
     void engine.render(1, 1, 1);
     await tick();
     const queue = workers[0].requests();
@@ -121,6 +121,23 @@ describe('engine client', () => {
     ]);
     expect(nextInQueue(queue)).toBe(1); // la de prioridad normal pasa delante
     expect(nextInQueue(queue.slice(0, 1))).toBe(0); // sola, se atiende
+  });
+
+  test('rotation, region, outline, links and locate reach the Worker as such', async () => {
+    const { engine, workers } = setup();
+    workers[0].respond({ type: 'ready' });
+    const clip = { x: 1024, y: 0, width: 512, height: 1024 };
+    void engine.render(1, 2, 3, { rotation: 90, clip });
+    void engine.outline(1);
+    void engine.links(1, 4);
+    void engine.locate(1, { page: 6, x: 0, y: 400 });
+    await tick();
+    expect(workers[0].requests().map((q) => [q.op, q.args])).toEqual([
+      ['render', { id: 1, page: 2, scale: 3, rotation: 90, clip }],
+      ['outline', { id: 1 }],
+      ['links', { id: 1, page: 4 }],
+      ['locate', { id: 1, dest: { page: 6, x: 0, y: 400 } }],
+    ]);
   });
 
   test('Worker errors arrive with their code', async () => {

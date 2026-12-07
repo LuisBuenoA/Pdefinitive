@@ -5,13 +5,19 @@
 import {
   EngineError,
   type Annotation,
+  type Clip,
   type Color,
+  type Destination,
   type DocumentId,
   type OpenDocument,
   type OperationName,
   type Operations,
+  type OutlineItem,
+  type PageLink,
+  type Place,
   type Rect,
   type RenderedPage,
+  type Rotation,
   type SerializedError,
   type Size,
   type WorkerRequest,
@@ -19,6 +25,13 @@ import {
 } from './protocol';
 
 export * from './protocol';
+
+export interface RenderOptions {
+  signal?: AbortSignal;
+  priority?: 'high' | 'low';
+  rotation?: Rotation;
+  clip?: Clip;
+}
 
 /** Lo mínimo que el cliente usa de un Worker (los tests lo sustituyen por uno falso). */
 export interface WorkerChannel {
@@ -173,19 +186,36 @@ export class Engine {
 
   /**
    * Pinta una página (índice desde 0) a `scale` píxeles por punto. Abortar `signal` la descarta.
-   * Con prioridad baja, el Worker la atiende cuando no le queda otra petición. Una vez copiados al
-   * lienzo, los píxeles se devuelven con `recycle`.
+   * Con prioridad baja, el Worker la atiende cuando no le queda otra petición. Con `rotation`, girada
+   * a la derecha; con `clip`, solo esa región (una tesela). Una vez copiados al lienzo, los píxeles
+   * se devuelven con `recycle`.
    */
   render(
     id: DocumentId,
     page: number,
     scale: number,
-    signal?: AbortSignal,
-    priority: 'high' | 'low' = 'high',
+    { signal, priority = 'high', rotation = 0, clip }: RenderOptions = {},
   ): Promise<RenderedPage> {
-    return this.call('render', priority === 'low' ? { id, page, scale, priority } : { id, page, scale }, {
-      signal,
-    });
+    const args: Operations['render'][0] = { id, page, scale };
+    if (priority === 'low') args.priority = 'low';
+    if (rotation !== 0) args.rotation = rotation;
+    if (clip) args.clip = clip;
+    return this.call('render', args, { signal });
+  }
+
+  /** Árbol de marcadores del documento. */
+  outline(id: DocumentId): Promise<OutlineItem[]> {
+    return this.call('outline', { id });
+  }
+
+  /** Enlaces de una página, con su rectángulo en puntos y lo que hacen. */
+  links(id: DocumentId, page: number, signal?: AbortSignal): Promise<PageLink[]> {
+    return this.call('links', { id, page }, { signal });
+  }
+
+  /** Lleva un destino a la página mostrada: fracciones desde arriba a la izquierda. */
+  locate(id: DocumentId, dest: Destination): Promise<Place> {
+    return this.call('locate', { id, dest });
   }
 
   /**

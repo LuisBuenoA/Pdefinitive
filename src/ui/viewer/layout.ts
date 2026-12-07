@@ -12,7 +12,7 @@ import { bitmapSize, type Size } from '../../engine/engine';
 export const MARGIN = 16; // px alrededor del documento
 export const GAP = 12; // px entre páginas
 // Ajustar al ancho, sin pasar del 150 % (spec): 100 % = 4/3 px CSS por punto, así que 2 px por punto.
-// El resto del zum llega con F-02.
+// Es la escala si no se da otra; los modos de zum están en zoom.ts.
 export const MAX_SCALE = 2;
 export const MAX_PAGES_IN_DOM = 10;
 export const RESERVE_PAGES = 1; // por cada lado de las visibles
@@ -26,6 +26,9 @@ export const MAX_BASE_SIDE = 4096;
 // verse enseguida bajan a como mucho 1 MP mientras se desplaza, y en reposo se liberan.
 export const LOW_RES_PIXELS = 1_000_000;
 export const REST_MS = 1000; // sin desplazamiento durante este tiempo, la vista está en reposo
+/** Con teselas, la base vuelve al tope solo si el desplazamiento dura esto seguido: en un salto o un
+ *  desplazamiento corto, las teselas llegan antes y la base al tope solo las retrasaría (CA4). */
+export const SUSTAINED_SCROLL_MS = 150;
 
 /**
  * Lo que guarda el lienzo de una página: la resolución completa (hasta el tope), la baja (como mucho
@@ -44,6 +47,8 @@ export interface Layout {
   /** Píxeles de dispositivo por punto con que se pinta cada página: zum × dpr, con el tope. */
   renderScales: Float64Array;
   totalHeight: number;
+  /** Ancho de la pista: el de la vista o, si una página no cabe, esa página más los márgenes. */
+  totalWidth: number;
 }
 
 /** Escala de pintado que no pasa del tope de la base, contada con el redondeo del motor. */
@@ -63,12 +68,23 @@ export function lowScale(size: Size, scale: number): number {
   return cappedScale(size, scale, LOW_RES_PIXELS);
 }
 
-export function computeLayout(sizes: readonly Size[], availableWidth: number, dpr = 1): Layout {
+/**
+ * Maquetación de páginas de `sizes` puntos (ya giradas) en una vista de `availableWidth` px CSS, a
+ * `zoomScale` px CSS por punto; sin ella, ajustar al ancho hasta el 150 %.
+ */
+export function computeLayout(
+  sizes: readonly Size[],
+  availableWidth: number,
+  dpr = 1,
+  zoomScale?: number,
+): Layout {
   const ratio = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
   const n = sizes.length;
   const maxWidth = sizes.reduce((m, s) => Math.max(m, s.width), 0);
   const usable = Math.max(0, availableWidth - 2 * MARGIN);
-  const scale = maxWidth > 0 && usable > 0 ? Math.min(MAX_SCALE, usable / maxWidth) : 0;
+  const fit = maxWidth > 0 && usable > 0 ? Math.min(MAX_SCALE, usable / maxWidth) : 0;
+  const scale =
+    zoomScale !== undefined && Number.isFinite(zoomScale) && zoomScale > 0 && n > 0 ? zoomScale : fit;
   const device = scale * ratio;
   const view = Math.round(availableWidth * ratio);
   const margin = Math.round(MARGIN * ratio);
@@ -78,18 +94,32 @@ export function computeLayout(sizes: readonly Size[], availableWidth: number, dp
   const widths = new Float64Array(n);
   const heights = new Float64Array(n);
   const renderScales = new Float64Array(n);
+  const boxes = sizes.map((s) => (device > 0 ? bitmapSize(s, device) : { width: 0, height: 0 }));
+  // Si una página no cabe a lo ancho, la pista crece y se desplaza también en horizontal.
+  const widest = boxes.reduce((m, b) => Math.max(m, b.width), 0);
+  const track = Math.max(view, widest > 0 ? widest + 2 * margin : 0);
   let y = margin; // en píxeles de dispositivo
   for (let i = 0; i < n; i++) {
-    const box = device > 0 ? bitmapSize(sizes[i], device) : { width: 0, height: 0 };
+    const box = boxes[i];
     tops[i] = y / ratio;
-    lefts[i] = Math.max(0, Math.round((view - box.width) / 2)) / ratio;
+    lefts[i] = Math.max(0, Math.round((track - box.width) / 2)) / ratio;
     widths[i] = box.width / ratio;
     heights[i] = box.height / ratio;
     renderScales[i] = device > 0 ? cappedScale(sizes[i], device) : 0;
     y += box.height + gap;
   }
   const totalHeight = n > 0 ? (y - gap + margin) / ratio : 0;
-  return { scale, dpr: ratio, tops, lefts, widths, heights, renderScales, totalHeight };
+  return {
+    scale,
+    dpr: ratio,
+    tops,
+    lefts,
+    widths,
+    heights,
+    renderScales,
+    totalHeight,
+    totalWidth: track / ratio,
+  };
 }
 
 /** Primer índice cuya parte inferior queda por debajo de `y` (búsqueda binaria). */
@@ -154,8 +184,11 @@ export function resolutionFor(
   visible: { first: number; last: number },
   scrolling: boolean,
   direction: 1 | -1,
+  /** La página lleva teselas de detalle (tiles.ts): en reposo, lo nítido son ellas, y su base baja
+   *  a baja resolución (palanca de memoria de CA5, tasks.md). */
+  tiled = false,
 ): Resolution {
-  if (index >= visible.first && index <= visible.last) return 'full';
+  if (index >= visible.first && index <= visible.last) return tiled && !scrolling ? 'low' : 'full';
   if (!scrolling) return 'none';
   return index === (direction > 0 ? visible.last + 1 : visible.first - 1) ? 'full' : 'low';
 }

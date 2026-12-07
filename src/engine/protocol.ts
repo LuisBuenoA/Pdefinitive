@@ -22,6 +22,25 @@ export function bitmapSize(size: Size, scale: number): Size {
   };
 }
 
+/** Giro de la vista, en grados a la derecha (F-02). Solo la vista: el fichero no cambia. */
+export type Rotation = 0 | 90 | 180 | 270;
+
+export const ROTATIONS: readonly Rotation[] = [0, 90, 180, 270];
+
+/** Tamaño de la página tal como se ve con el giro: a 90° y 270°, ancho y alto se intercambian. */
+export function rotatedSize(size: Size, rotation: Rotation): Size {
+  return rotation % 180 === 0 ? size : { width: size.height, height: size.width };
+}
+
+/** Región de una página pintada (una tesela): en píxeles de dispositivo del mapa de bits entero, ya
+ *  girado, con origen arriba a la izquierda. */
+export interface Clip {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 /**
  * Página pintada (ADR-007): RGBA, `width * height * 4` bytes, en un ArrayBuffer que el Worker
  * transfiere sin copia. Una vez pintado, la interfaz lo devuelve con `Engine.recycle`.
@@ -57,6 +76,52 @@ export interface Annotation {
   subtype: string;
 }
 
+/** Destino en el documento: página (desde 0) y, si lo trae, el punto que va arriba a la izquierda,
+ *  en el espacio de usuario PDF de esa página. `Engine.locate` lo lleva a la página mostrada. */
+export interface Destination {
+  page: number;
+  x: number | null;
+  y: number | null;
+}
+
+/** Destino en la página mostrada (con su /Rotate y su caja): fracción del ancho y del alto, desde
+ *  arriba a la izquierda; `null` donde el destino no da posición. */
+export interface Place {
+  page: number;
+  left: number | null;
+  top: number | null;
+}
+
+export interface OutlineItem {
+  title: string;
+  dest: Destination | null;
+  children: OutlineItem[];
+}
+
+/** Lo que hace un enlace. De las acciones que no son ir a un destino ni una URI, solo el tipo:
+ *  la app no las ejecuta nunca (spec, F-03). */
+export type LinkTarget =
+  | { kind: 'internal'; dest: Destination }
+  | { kind: 'uri'; uri: string }
+  | { kind: 'other'; action: 'launch' | 'remote' | 'embedded' | 'unsupported' };
+
+/** Caja en la página mostrada (con su /Rotate y su caja): fracciones de su ancho y su alto, desde
+ *  arriba a la izquierda. */
+export interface Area {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface PageLink {
+  /** En puntos, en el espacio de usuario de la página. */
+  rect: Rect;
+  /** Dónde se ve en la página, sin el giro de la vista. */
+  area: Area;
+  target: LinkTarget;
+}
+
 export type ErrorCode =
   | 'format' // el fichero no es un PDF legible
   | 'password' // falta la contraseña o no es correcta
@@ -89,9 +154,16 @@ export interface Operations {
   pageSizes: [{ id: DocumentId }, Size[]];
   // `priority: 'low'`: se atiende cuando no queda ninguna otra petición en la cola (la baja
   // resolución de las páginas que dejan de verse, tasks.md «Pintado a zum alto»).
-  render: [{ id: DocumentId; page: number; scale: number; priority?: 'low' }, RenderedPage];
+  // `rotation` y `clip`: el giro de la vista y una tesela (tasks.md «Pintado a zum alto»).
+  render: [
+    { id: DocumentId; page: number; scale: number; priority?: 'low'; rotation?: Rotation; clip?: Clip },
+    RenderedPage,
+  ];
   createHighlight: [{ id: DocumentId; page: number; rects: Rect[]; color: Color }, void];
   annotations: [{ id: DocumentId; page: number }, Annotation[]];
+  outline: [{ id: DocumentId }, OutlineItem[]];
+  links: [{ id: DocumentId; page: number }, PageLink[]];
+  locate: [{ id: DocumentId; dest: Destination }, Place];
   save: [{ id: DocumentId; incremental: boolean }, ArrayBuffer];
   close: [{ id: DocumentId }, void];
 }

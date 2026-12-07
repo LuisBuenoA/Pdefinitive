@@ -5,6 +5,10 @@
 // - corrupto.pdf: cabecera PDF seguida de bytes sin estructura; ningún lector puede abrirlo.
 // - contrasena.pdf: dos páginas cifradas con el gestor estándar V4/R4 AESV2 de 128 bits (ISO 32000-1
 //   §7.6). Contraseña de usuario FIXTURE_PASSWORD; la de propietario es otra.
+// - indice.pdf: 12 páginas con un índice de tres niveles, un destino /XYZ en la página 7 y un
+//   marcador sin destino.
+// - enlaces.pdf: 4 páginas; en la 1, enlaces internos (GoTo y destino con nombre), URI de varios
+//   esquemas, una acción Launch y una JavaScript.
 // Importarlo no escribe nada: solo lanzado como script.
 import { createCipheriv, createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -40,9 +44,29 @@ const md5 = (...parts) => {
 
 /** /ID fijo de cada fixture nuevo: 16 bytes derivados de su nombre. */
 const fixedId = (name) => md5(`pdefinitive-fixture:${name}`);
-export const FIXED_IDS = Object.freeze({
-  'contrasena.pdf': fixedId('contrasena.pdf').toString('hex'),
-});
+export const FIXED_IDS = Object.freeze(
+  Object.fromEntries(
+    ['contrasena.pdf', 'indice.pdf', 'enlaces.pdf'].map((name) => [name, fixedId(name).toString('hex')]),
+  ),
+);
+
+/** Altura (puntos desde abajo) del destino /XYZ del marcador «2.1» de indice.pdf, en la página 7. */
+export const INDEX_XYZ_TOP = 400;
+
+/** Enlaces de la página 1 de enlaces.pdf, en orden: texto y acción (o destino). */
+const LINKS = [
+  ['Ir a la página 3', { kind: 'goto', page: 2 }],
+  ['Destino con nombre: página 4', { kind: 'named', name: 'capitulo-4' }],
+  ['https://example.org/ruta?x=1', { kind: 'uri' }],
+  ['mailto:alguien@example.org', { kind: 'uri' }],
+  ['file:///C:/Windows/win.ini', { kind: 'uri' }],
+  ['pdefinitive-prueba:abc', { kind: 'uri' }],
+  ['Lanzar un programa', { kind: 'launch' }],
+  ['JavaScript', { kind: 'javascript' }],
+];
+
+/** Rectángulo [izquierda, abajo, derecha, arriba] del enlace `k` de enlaces.pdf, en puntos. */
+export const linkRect = (k) => [72, 760 - 48 * k - 28, 432, 760 - 48 * k];
 
 function setId(pdf, name) {
   const id = PDFHexString.of(fixedId(name).toString('hex'));
@@ -245,12 +269,132 @@ async function passwordProtected() {
   return pdf.save({ useObjectStreams: false });
 }
 
+/** Documento con páginas A4 numeradas, sin metadatos que cambien entre ejecuciones. */
+async function numberedPages(count, title) {
+  const pdf = await PDFDocument.create({ updateMetadata: false });
+  pdf.setTitle(title);
+  pdf.setCreationDate(FIXED_DATE);
+  pdf.setModificationDate(FIXED_DATE);
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  for (let i = 1; i <= count; i++) {
+    const page = pdf.addPage(A4);
+    page.drawText(`Página ${i}`, { x: 72, y: A4[1] - 120, size: 48, font });
+  }
+  return { pdf, font, pages: pdf.getPages() };
+}
+
+/** Marcadores (/Outlines) a partir de un árbol `{ title, dest?, children? }`, todos desplegados. */
+function addOutline(pdf, tree) {
+  const context = pdf.context;
+  const root = context.nextRef();
+  const build = (items, parent) => {
+    const refs = items.map(() => context.nextRef());
+    let count = 0;
+    items.forEach((item, i) => {
+      const dict = { Title: PDFHexString.fromText(item.title), Parent: parent };
+      if (i > 0) dict.Prev = refs[i - 1];
+      if (i < items.length - 1) dict.Next = refs[i + 1];
+      if (item.dest) dict.Dest = context.obj(item.dest);
+      if (item.children?.length) {
+        const sub = build(item.children, refs[i]);
+        Object.assign(dict, { First: sub.refs[0], Last: sub.refs.at(-1), Count: sub.count });
+        count += sub.count;
+      }
+      context.assign(refs[i], context.obj(dict));
+      count += 1;
+    });
+    return { refs, count };
+  };
+  const top = build(tree, root);
+  context.assign(
+    root,
+    context.obj({ Type: 'Outlines', First: top.refs[0], Last: top.refs.at(-1), Count: top.count }),
+  );
+  pdf.catalog.set(PDFName.of('Outlines'), root);
+}
+
+async function withOutline() {
+  const { pdf, font, pages } = await numberedPages(12, 'Pdefinitive: fixture con índice');
+  const ref = (n) => pages[n - 1].ref;
+  // En la página 7, una raya y un texto a la altura del destino /XYZ.
+  pages[6].drawLine({
+    start: { x: 36, y: INDEX_XYZ_TOP },
+    end: { x: A4[0] - 36, y: INDEX_XYZ_TOP },
+    thickness: 2,
+    color: rgb(0.8, 0.1, 0.1),
+  });
+  pages[6].drawText('Destino del marcador 2.1', { x: 72, y: INDEX_XYZ_TOP - 30, size: 18, font });
+  addOutline(pdf, [
+    {
+      title: 'Capítulo 1',
+      dest: [ref(1), 'Fit'],
+      children: [
+        { title: '1.1', dest: [ref(2), 'Fit'], children: [{ title: '1.1.1', dest: [ref(3), 'Fit'] }] },
+        { title: '1.2', dest: [ref(4), 'Fit'] },
+      ],
+    },
+    {
+      title: 'Capítulo 2',
+      dest: [ref(5), 'Fit'],
+      children: [{ title: '2.1', dest: [ref(7), 'XYZ', 0, INDEX_XYZ_TOP, null] }],
+    },
+    { title: 'Marcador sin destino' },
+    { title: 'Capítulo 3', dest: [ref(10), 'Fit'] },
+  ]);
+  setId(pdf, 'indice.pdf');
+  return pdf.save({ useObjectStreams: false });
+}
+
+async function withLinks() {
+  const { pdf, font, pages } = await numberedPages(4, 'Pdefinitive: fixture con enlaces');
+  const context = pdf.context;
+  const ref = (n) => pages[n - 1].ref;
+  const annots = LINKS.map(([label, target], k) => {
+    const [left, bottom, right] = linkRect(k);
+    pages[0].drawText(label, { x: left + 4, y: bottom + 9, size: 14, font, color: rgb(0.1, 0.25, 0.75) });
+    pages[0].drawLine({
+      start: { x: left + 4, y: bottom + 6 },
+      end: { x: right - 4, y: bottom + 6 },
+      thickness: 0.75,
+      color: rgb(0.1, 0.25, 0.75),
+    });
+    const dict = { Type: 'Annot', Subtype: 'Link', Rect: linkRect(k), Border: [0, 0, 0] };
+    switch (target.kind) {
+      case 'goto':
+        dict.A = { S: 'GoTo', D: [ref(target.page + 1), 'Fit'] };
+        break;
+      case 'named':
+        dict.Dest = PDFString.of(target.name);
+        break;
+      case 'uri':
+        dict.A = { S: 'URI', URI: PDFString.of(label) };
+        break;
+      case 'launch':
+        dict.A = { S: 'Launch', F: PDFString.of('calc.exe') };
+        break;
+      case 'javascript':
+        dict.A = { S: 'JavaScript', JS: PDFString.of("app.alert('hola');") };
+        break;
+    }
+    return context.register(context.obj(dict));
+  });
+  pages[0].node.set(PDFName.of('Annots'), context.obj(annots));
+  pdf.catalog.set(
+    PDFName.of('Names'),
+    context.obj({ Dests: { Names: [PDFString.of('capitulo-4'), [ref(4), 'Fit']] } }),
+  );
+  setId(pdf, 'enlaces.pdf');
+  return pdf.save({ useObjectStreams: false });
+}
+
 /** Bytes de cada fixture, por nombre. No escribe nada. */
 export async function buildFixtures() {
   return {
     'varias-paginas.pdf': await multiPage(),
     'corrupto.pdf': corrupt(),
     'contrasena.pdf': await passwordProtected(),
+    'indice.pdf': await withOutline(),
+    'enlaces.pdf': await withLinks(),
   };
 }
 

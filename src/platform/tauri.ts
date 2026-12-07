@@ -12,6 +12,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { parseRecents, parseSettings, type RecentFile } from './appdata';
 import { ReadError, WriteError, notYetImplemented, type OpenedFile, type Platform } from './platform';
+import { externalUrl } from './external';
 
 /** `FileInfo` de Rust: un fichero elegido, sin sus bytes. */
 interface FileInfo {
@@ -123,6 +124,11 @@ export function createTauriPlatform(): Platform {
         throw WriteError.from(error); // solo lectura, bloqueado, no permitida… (src-tauri/src/lib.rs)
       }
       return true;
+    },
+    async openExternal(url) {
+      const safe = externalUrl(url);
+      // Rust vuelve a comprobar el esquema antes de pasarlo al navegador del sistema.
+      if (safe) await invoke('open_external', { url: safe });
     },
   };
 }

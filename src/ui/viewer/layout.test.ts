@@ -42,6 +42,23 @@ describe('resolution of each mounted page (tasks.md, «Pintado a zum alto»)', (
     expect(at(false, 1)).toEqual(['none', 'full', 'full', 'none']);
   });
 
+  test('with detail tiles, at rest the visible base drops to low resolution; scrolling it is full', () => {
+    // Palanca de memoria (CA5): en reposo, lo nítido son las teselas de la zona visible.
+    const visible = { first: 4, last: 5 };
+    expect([3, 4, 5, 6].map((i) => resolutionFor(i, visible, false, 1, true))).toEqual([
+      'none',
+      'low',
+      'low',
+      'none',
+    ]);
+    expect([3, 4, 5, 6].map((i) => resolutionFor(i, visible, true, 1, true))).toEqual([
+      'low',
+      'full',
+      'full',
+      'full',
+    ]);
+  });
+
   test('low resolution is at most 1 MP, and never above the full one', () => {
     const full = l.renderScales[0]; // Carta a 150 % con devicePixelRatio 2
     const low = bitmapSize(letter, lowScale(letter, full));

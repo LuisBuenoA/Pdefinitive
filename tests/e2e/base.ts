@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test as base, expect, type Page } from '@playwright/test';
 import type { Engine } from '../../src/engine/engine';
+import { linkRect } from '../../tools/generate-fixtures.mjs';
 
 export const ROOT = join(import.meta.dirname, '..', '..');
 export const FIXTURES = join(ROOT, 'fixtures');
@@ -33,9 +34,23 @@ export const test = base.extend<{ requests: string[]; tmp: string }>({
     rmSync(dir, { recursive: true, force: true });
   },
   requests: [
-    async ({ context, baseURL }, use) => {
+    async ({ context, page, baseURL }, use) => {
       const urls: string[] = [];
-      context.on('request', (request) => urls.push(request.url()));
+      context.on('request', (request) => {
+        // Una ventana que abre un enlace externo aceptado (CA7) es otra página, sin acceso a la app:
+        // sus peticiones no son de la app. Su primera navegación llega antes de que exista su marco
+        // (`frame()` lanza): una navegación sin marco es de una ventana nueva, no de la app. Las del
+        // Worker del motor no tienen marco y no son navegaciones: cuentan.
+        let from: Page | null;
+        try {
+          from = request.frame().page();
+        } catch {
+          if (request.isNavigationRequest()) return;
+          from = null;
+        }
+        if (from && from !== page) return;
+        urls.push(request.url());
+      });
       await use(urls);
       const origin = new URL(baseURL!).origin;
       const foreign = urls.filter((u) => !/^(blob|data):/.test(u) && new URL(u).origin !== origin);
@@ -183,6 +198,68 @@ export interface HarnessWindow {
 
 export function pdfPage(page: Page, number: number) {
   return page.locator(`[data-page="${number}"]`);
+}
+
+/** Pulsa en el centro del enlace `k` de la página 1 de enlaces.pdf (A4, sin girar). */
+export async function clickLink(page: Page, k: number): Promise<void> {
+  const A4_HEIGHT = 841.89;
+  const box = (await pdfPage(page, 1).boundingBox())!;
+  const scale = box.height / A4_HEIGHT; // px CSS por punto
+  const [left, bottom, right, top] = linkRect(k);
+  await page.mouse.click(
+    box.x + ((left + right) / 2) * scale,
+    box.y + (A4_HEIGHT - (top + bottom) / 2) * scale,
+  );
+}
+
+/** El botón de zum de la barra («Zum: 150 %»). */
+export function zoomButton(page: Page) {
+  return page.getByRole('button', { name: /^Zum/ });
+}
+
+/** Elige un zum de la lista («Ajustar al ancho», «Ajustar a la página», «300 %») o lo escribe. */
+export async function setZoom(page: Page, choice: string | { typed: string }): Promise<void> {
+  await zoomButton(page).click();
+  const list = page.getByRole('dialog', { name: 'Zum' });
+  if (typeof choice === 'string') await list.getByRole('button', { name: choice, exact: true }).click();
+  else {
+    await list.getByRole('textbox', { name: 'Porcentaje' }).fill(choice.typed);
+    await list.getByRole('textbox', { name: 'Porcentaje' }).press('Enter');
+  }
+  await expect(list).toBeHidden();
+}
+
+/** Lo que muestra la vista: la página en el centro y en qué fracción de su alto y su ancho, el
+ *  desplazamiento y el tamaño CSS de la caja de cada página montada. */
+export function viewState(page: Page) {
+  return page.evaluate(() => {
+    const v = document.querySelector<HTMLElement>('.viewer')!;
+    const r = v.getBoundingClientRect();
+    const cx = r.left + v.clientWidth / 2;
+    const cy = r.top + v.clientHeight / 2;
+    const boxes = Array.from(document.querySelectorAll<HTMLElement>('[data-page]')).map((el) => {
+      const b = el.getBoundingClientRect();
+      return { number: Number(el.dataset.page), left: b.left, top: b.top, width: b.width, height: b.height };
+    });
+    const center =
+      boxes.find((b) => cy >= b.top && cy < b.top + b.height) ??
+      boxes.reduce((best, b) => (Math.abs(b.top - cy) < Math.abs(best.top - cy) ? b : best));
+    return {
+      scrollTop: v.scrollTop,
+      scrollLeft: v.scrollLeft,
+      clientWidth: v.clientWidth,
+      clientHeight: v.clientHeight,
+      rotation: Number(v.dataset.rotation ?? 0),
+      center: {
+        number: center.number,
+        fy: (cy - center.top) / center.height,
+        fx: (cx - center.left) / center.width,
+        height: center.height,
+        width: center.width,
+      },
+      boxes,
+    };
+  });
 }
 
 export async function waitPainted(page: Page, number: number): Promise<void> {

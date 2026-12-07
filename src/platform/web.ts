@@ -15,6 +15,7 @@ import {
   type Settings,
 } from './appdata';
 import { ReadError, notYetImplemented, type OpenedFile, type Platform } from './platform';
+import { externalUrl } from './external';
 
 /** Un <input type="file"> nuevo en cada elección, en el documento mientras dura. Firefox no abre otro
  *  diálogo desde un elemento cuyo diálogo anterior no avisó de que se cerró, y a veces no avisa
@@ -208,6 +209,11 @@ export function createWebPlatform(): Platform {
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
       return true;
+    },
+    async openExternal(url) {
+      const safe = externalUrl(url);
+      // Sin `opener` ni `referrer`: la pestaña nueva no tiene acceso a la app (spec, F-03).
+      if (safe) window.open(safe, '_blank', 'noopener,noreferrer');
     },
   };
   return platform;

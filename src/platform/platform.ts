@@ -56,6 +56,10 @@ export interface Platform {
   onClose(flush: () => Promise<void>): void;
   /** `false` si se cancela. */
   saveAs(data: Uint8Array, suggestedName: string): Promise<boolean>;
+  /** Abre un enlace externo ya confirmado y comprobado (`externalUrl`): en el escritorio, en el
+   *  navegador del sistema; en la web, en una pestaña nueva sin acceso a la app. La app no hace la
+   *  petición (RNF-04). */
+  openExternal(url: string): Promise<void>;
 
   // Declarado; se implementa en su funcionalidad.
   save(file: OpenedFile, data: Uint8Array): Promise<void>; // F-11
