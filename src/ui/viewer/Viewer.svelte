@@ -39,6 +39,7 @@
     stepZoom,
     wheelZoom,
     zoomScale,
+    zoomScrollBase,
     type Zoom,
   } from './zoom';
 
@@ -161,6 +162,9 @@
   /** Punto (px CSS desde la esquina de la vista) que el próximo cambio de zum deja donde está: el
    *  puntero con la rueda o el pellizco; sin él, el centro (teclado, lista). */
   let zoomAnchor: { x: number; y: number } | null = null;
+  /** Desplazamiento exacto del último cambio de zum, antes de que el contenedor lo redondee: el
+   *  siguiente parte de ahí si la vista no se ha movido (zoom.ts, zoomScrollBase). */
+  let zoomTarget: { left: number; top: number } | null = null;
 
   /** Posición actual, leída del DOM: vale aunque el último `scroll` no se haya procesado aún. */
   export function currentPosition(): Place {
@@ -369,7 +373,9 @@
     if (previous && zoomed) {
       const point = zoomAnchor ?? { x: width / 2, y: height / 2 };
       zoomAnchor = null;
-      scrollToPx(anchoredScroll(previous, current, { left: scrollLeft, top: scrollTop }, point));
+      const base = zoomScrollBase({ left: scrollLeft, top: scrollTop }, zoomTarget);
+      zoomTarget = anchoredScroll(previous, current, base, point);
+      scrollToPx(zoomTarget);
     } else if (anchor) goTo(anchor);
   });
 
@@ -433,15 +439,28 @@
     touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (touches.size === 2) pinch = { distance: spread(), scale: layout.scale };
   }
+  // El zum del pellizco, una vez por fotograma y con los dos dedos ya movidos: el navegador manda un
+  // `pointermove` por dedo, y entre uno y otro el punto medio está desplazado (hasta 11 px en el
+  // pellizco sintético de Chromium). Anclar ahí desplazaba el punto bajo los dedos (CA4).
+  let pinchFrame = 0;
   function onPointerMove(event: PointerEvent) {
     if (event.pointerType !== 'touch' || !touches.has(event.pointerId)) return;
     touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pinch && touches.size === 2 && !pinchFrame) pinchFrame = requestAnimationFrame(applyPinch);
+  }
+  function applyPinch() {
+    pinchFrame = 0;
     if (!pinch || touches.size !== 2 || pinch.distance <= 0) return;
     const [a, b] = [...touches.values()];
     const percent = clampPercent(percentOf((pinch.scale * spread()) / pinch.distance));
     requestZoom({ mode: 'percent', percent }, (a.x + b.x) / 2, (a.y + b.y) / 2);
   }
   function onPointerUp(event: PointerEvent) {
+    // El último movimiento antes de levantar un dedo cuenta.
+    if (pinchFrame) {
+      cancelAnimationFrame(pinchFrame);
+      applyPinch();
+    }
     touches.delete(event.pointerId);
     if (touches.size < 2) pinch = null;
   }
@@ -467,6 +486,7 @@
       stopWatching();
       clearTimeout(restTimer);
       clearTimeout(tileTimer);
+      cancelAnimationFrame(pinchFrame);
       container.removeEventListener('wheel', onWheel);
       window.removeEventListener('keydown', trackCtrl, true);
       window.removeEventListener('keyup', trackCtrl, true);

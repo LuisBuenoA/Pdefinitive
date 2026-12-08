@@ -1,5 +1,40 @@
 # Changelog
 
+## 2026-12-08 — Cierre de H1: pellizco en Windows, búferes del Worker en reposo y RNF-03 con la GPU integrada
+
+**Hecho.**
+- Pellizco del touchpad en el escritorio de Windows (CA4, F-02). El mantenedor lo probó a mano y no hacía nada.
+  - Causa: wry pone `IsPinchZoomEnabled` de WebView2 igual que `zoomHotkeysEnabled`, que Tauri deja en false, y WebView2 tiraba el pellizco del touchpad. Medido por CDP: la página no recibía ningún evento; el táctil sí llegaba, como punteros.
+  - Corrección: `enable_pinch` (src-tauri) activa solo `IsPinchZoomEnabled`; el zum de WebView2 con teclado y Ctrl+rueda sigue desactivado. En el escritorio, la interfaz cancela Ctrl+rueda fuera del visor y pone `touch-action: pan-x pan-y` en la raíz: el zum de página de WebView2 nunca amplía la interfaz.
+  - El pellizco del touchpad sigue a los dedos: un Ctrl+rueda sin la tecla Ctrl pulsada, en píxeles y con menos de 50 px por evento amplía escala × e^(−deltaY/100). Antes, en Chromium, uno de ×1,5 ampliaba un 8 %. Ctrl+rueda con el ratón no cambia. El tope empezó en 10 px y falló en la CI de Linux: con la máquina cargada, Chromium junta eventos del pellizco (deltaY de hasta −11 con la CPU frenada ×6). En el pellizco táctil, el punto bajo los dedos se desviaba hasta 4,8 px de vez en cuando: cada paso partía del desplazamiento redondeado del anterior, y se anclaba con un solo dedo movido. Ahora cada paso parte del desplazamiento exacto y el zum táctil va una vez por fotograma.
+  - Tests: unitario en `zoom.test.ts`; `view.spec.ts` pellizca por CDP en Chromium (touchpad y táctil): amplía y el punto bajo los dedos se queda a ± 4 px; `desktop-checks` añade `pellizco` (además, la interfaz no se amplía y en la barra no pasa nada).
+- Búferes del Worker en reposo (decisión del mantenedor): tras 1 s sin desplazamiento, el Worker suelta sus búferes para reutilizar y no guarda los que le devuelvan hasta que la vista vuelva a moverse; también al desmontarse la vista. CA5 en alta-densidad con la Intel: reposo final de 393 a 345 MB; en `test:memoria`, de 334 a 301 (alta-densidad) y de 234 a 218 (pc). Los picos y la fluidez no cambian.
+- RNF-03 se mide con la GPU integrada (decisión del mantenedor). Con una dedicada, Windows suma a los Private Bytes memoria de la tarjeta (la dedicada y también la compartida) y la cifra no es comparable: con la app vacía, el proceso GPU tiene 193 MB con la NVIDIA frente a 59 con la Intel.
+  - `docs/brief.md`: el paréntesis de RNF-03 lo dice.
+  - `test:memoria`: pc y alta-densidad, las dos con `--gpu low-power`. Si el PC no tiene integrada, mide con la única que haya y el resumen avisa.
+  - `measure-desktop.mjs` conserva `--gpu` y, como diagnóstico, la memoria de vídeo dedicada del árbol y la diferencia, con el pico de cada columna muestra a muestra. Las cifras de Intel frente a NVIDIA y por qué no se mide en la dedicada, en `tasks.md` («Memoria en la GPU dedicada»).
+- WebKit de Playwright corre solo en la CI de Linux; en local, Chromium y Firefox. La CI anota los tests de cada navegador. `test:memoria` recorre hasta la página 200 del PDF de 1.005 páginas.
+- Dependencias nuevas: `webview2-com` 0.39 (MIT) y `windows-core` 0.62 (MIT OR Apache-2.0), de Rust y solo en Windows. Ya estaban en el árbol de Tauri: `Cargo.lock` no añade crates. Ninguna de JS.
+
+**Probado.** Sobre el código del commit. Enchufado, con 6,4 GB libres de 15,8; monitores Philips 243V7 (principal, 1.920 × 1.080) y el panel del portátil (1.920 × 1.080 al 125 %).
+- `pnpm test`: todo OK en 310 s (rápida 28 s, build web 2 s, Playwright 174 s con 112 OK y 10 saltados, licencias 2 s, build de Tauri 52 s, escritorio 51 s con 16/16). Antes, una pasada falló en el test del pellizco táctil (4,48 px de 4 como mucho); corregida la deriva (arriba), el test pasó 24 de 24 veces con 6 workers.
+- `pnpm test:memoria`, con la Intel: OK en 369 s.
+- CA5 con la Intel: OK.
+
+  | Medida | Configuración | Picos 1/2/3 | Reposo 1 / final |
+  |---|---|---|---|
+  | `test:memoria` | pc, dpr 1 | 302 / 276 / 282 | 214 / 220 (+3 %) |
+  | `test:memoria` | alta-densidad | 551 / 560 / 559 | 302 / 300 (−1 %) |
+  | CA5 | pc | 544 / 482 / 505 | 279 / 272 (−2 %) |
+  | CA5 | alta-densidad | 608 / 595 / 639 | 348 / 342 (−2 %) |
+
+- Pellizco con el touchpad, a mano, por el mantenedor: funciona.
+
+**Queda abierto.**
+- Con la GPU dedicada no se mide RNF-03. Para referencia, la NVIDIA da reposos de 428–587 MB y picos de 769–832 (Private Bytes).
+- En CA5 pc, el renderer en reposo varía entre medidas de la misma build: de 107 MB (la de cierre) a 144.
+- Pellizco en WebKit (`gesture*`, Mac y Safari): sin cambios y sin probar aquí.
+
 ## 2026-12-08 — H1, tramo 3: Buscar, seleccionar, modo noche y robustez (F-04, F-05, F-08, D-04, D-05, P5; T-28 a T-37) y cierre de H1
 
 **Hecho.**

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { computeLayout, MARGIN } from './layout';
+import { computeLayout, MARGIN, positionAt } from './layout';
 import {
   DEFAULT_ZOOM,
   MAX_PERCENT,
@@ -14,6 +14,7 @@ import {
   stepZoom,
   wheelZoom,
   zoomScale,
+  zoomScrollBase,
 } from './zoom';
 
 const a4 = { width: 595.28, height: 841.89 };
@@ -108,6 +109,10 @@ describe('zoom model (F-02, T-19)', () => {
     // Una muesca de rueda (100 px) con Ctrl pulsado fuera de la ventana: rueda, no pellizco.
     expect(isPinchWheel({ ...pinch, deltaY: -100 }, false)).toBe(false);
     expect(isPinchWheel({ ...pinch, deltaX: 3 }, false)).toBe(false);
+    // Con la máquina cargada, Chromium junta varios eventos del pellizco en uno: deltaY de −11 con la
+    // CPU frenada ×6. Sigue siendo pellizco.
+    expect(isPinchWheel({ ...pinch, deltaY: -11.1 }, false)).toBe(true);
+    expect(isPinchWheel({ ...pinch, deltaY: -40 }, false)).toBe(true);
     // Separar los dedos al 105 % amplía un 5 %; los pasos se componen como la escala de los dedos.
     const s = PX_PER_PT;
     expect(pinchWheelZoom(s, pinch.deltaY)).toEqual({ mode: 'percent', percent: expect.closeTo(105, 9) });
@@ -118,6 +123,41 @@ describe('zoom model (F-02, T-19)', () => {
     }
     expect((scale / PX_PER_PT) * 100).toBeCloseTo(100 * 1.1 ** 10, 6);
     expect(pinchWheelZoom(s * 3.99, -5)).toEqual({ mode: 'percent', percent: 400 });
+  });
+
+  test('a pinch (many zoom steps in a row) keeps the point under the fingers: each step starts from the exact scroll of the last one', () => {
+    const sizes = [a4, a4, a4, a4];
+    const anchor = { x: 300, y: 150 };
+    // El punto del documento bajo el ancla, en fracciones de su página.
+    const under = (l: ReturnType<typeof computeLayout>, s: { left: number; top: number }) => {
+      const y = s.top + anchor.y;
+      const x = s.left + anchor.x;
+      const { page } = positionAt(l, y);
+      return { page, fx: (x - l.lefts[page]) / l.widths[page], fy: (y - l.tops[page]) / l.heights[page] };
+    };
+    // Más estrecha que la página desde el principio: se puede desplazar en los dos ejes.
+    let layout = computeLayout(sizes, 600, 1, PX_PER_PT);
+    let shown = { left: 97, top: 1517 }; // lo que tiene el contenedor: píxeles enteros
+    let last: { left: number; top: number } | null = null;
+    const start = under(layout, shown);
+    for (let i = 0; i < 18; i++) {
+      const next = computeLayout(sizes, 600, 1, layout.scale * 1.032); // ×1,76 en 18 pasos
+      const target = anchoredScroll(layout, next, zoomScrollBase(shown, last), anchor);
+      last = target;
+      shown = { left: Math.round(target.left), top: Math.round(target.top) };
+      layout = next;
+    }
+    const end = under(layout, shown);
+    expect(end.page).toBe(start.page);
+    // Solo el redondeo del último paso: medio píxel como mucho.
+    expect(Math.abs(end.fx - start.fx) * layout.widths[end.page]).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(end.fy - start.fy) * layout.heights[end.page]).toBeLessThanOrEqual(0.5);
+    // Si la vista se movió (el usuario desplazó), se parte de donde está.
+    expect(zoomScrollBase({ left: 0, top: 900 }, { left: 0.4, top: 1517.3 })).toEqual({ left: 0, top: 900 });
+    expect(zoomScrollBase({ left: 0, top: 1517 }, { left: 0.4, top: 1517.3 })).toEqual({
+      left: 0.4,
+      top: 1517.3,
+    });
   });
 
   test('a typed percentage: number with or without %, comma or point; out of range is clamped', () => {

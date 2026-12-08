@@ -1,17 +1,17 @@
 // `pnpm test:memoria` (solo Windows; tasks.md, «Suite y medida»): la fase de rendimiento de
 // measure-desktop.mjs sobre el build de release, con las mismas reglas en todas las configuraciones
-// (RNF-03 y la resolución de cada página):
-//   - pc: la pantalla del PC, donde Windows abra la ventana, y la GPU que Windows le dé;
+// (RNF-03 y la resolución de cada página), las dos con la GPU integrada (--gpu low-power): RNF-03 se
+// mide con ella (brief.md; decisión del mantenedor, 2026-12-08). Con una GPU dedicada, Windows suma
+// a los Private Bytes memoria de la tarjeta y la cifra no es comparable. Si el PC no tiene integrada,
+// se mide con la única que haya y el resumen lo dice (la GPU usada tiene memoria de vídeo dedicada).
+//   - pc: la pantalla del PC, donde Windows abra la ventana;
 //   - alta-densidad: WebView2 a escala 2 y 1.440 × 900 px CSS (2.880 × 1.800 de dispositivo, aunque
 //     no quepa en la pantalla). Representa Windows con pantallas 4K o al 200 %, no el Mac (WKWebView),
 //     que aquí no se puede medir. Con las páginas invertidas y la búsqueda «que» (resaltados en casi
 //     todas): el modo noche y la búsqueda no pueden subir su reposo por encima de 370 MB (decisión del
-//     mantenedor, 2026-12-08). Se mide en cada GPU del PC, elegida por la app (--gpu low-power y
-//     high-performance), sin depender del monitor conectado; con una sola GPU, una vez (decisión del
-//     mantenedor, 2026-12-08: RNF-03 se cumple en las dos GPU).
-// Cada recorrido llega hasta la página 200 del PDF de 1.005 páginas: con tres configuraciones, las
-// tres caben en 10 min. Cada una con plazo (y su salida entera en .arnes/memoria-<nombre>.log), sin
-// pasar entre todas de 10 min.
+//     mantenedor, 2026-12-08).
+// Cada recorrido llega hasta la página 200 del PDF de 1.005 páginas. Cada configuración con plazo (y su
+// salida entera en .arnes/memoria-<nombre>.log), sin pasar entre todas de 10 min.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -44,27 +44,17 @@ function physicalGpus() {
 
 if (process.platform !== 'win32') throw new Error('test:memoria solo funciona en Windows (WebView2)');
 const gpus = physicalGpus();
+// Con una sola GPU, --gpu low-power deja la que hay.
+const INTEGRATED = ['--gpu', 'low-power'];
 const CONFIGS = [
-  { name: 'pc', seconds: 240, args: PAGES },
-  ...(gpus.length > 1
-    ? [
-        {
-          name: 'alta-densidad-bajo-consumo',
-          seconds: 240,
-          args: [...HIGH_DENSITY, '--gpu', 'low-power'],
-          maxRestMb: 370,
-        },
-        {
-          name: 'alta-densidad-alto-rendimiento',
-          seconds: 240,
-          args: [...HIGH_DENSITY, '--gpu', 'high-performance'],
-          maxRestMb: 370,
-        },
-      ]
-    : [{ name: 'alta-densidad', seconds: 240, args: HIGH_DENSITY, maxRestMb: 370 }]),
+  { name: 'pc', seconds: 240, args: [...PAGES, ...INTEGRATED] },
+  { name: 'alta-densidad', seconds: 240, args: [...HIGH_DENSITY, ...INTEGRATED], maxRestMb: 370 },
 ];
 
-console.log(`GPU del PC: ${gpus.join(', ') || '(ninguna PCI)'}`);
+console.log(
+  `GPU del PC: ${gpus.join(', ') || '(ninguna PCI)'}; ` +
+    (gpus.length > 1 ? 'se mide con la integrada (--gpu low-power)' : 'se mide con la única que hay'),
+);
 const start = Date.now();
 const rows = [];
 let failed = false;
@@ -124,13 +114,19 @@ for (const { name, s, perf } of rows) {
       `cuadros > 50 ms ${perf.scroll.map((p) => p.frames_over_50ms).join(' / ')} · ` +
       `nítido al parar ${perf.resolution.sharp_after_stop_ms.join(' / ')} ms`,
   );
-  // Private Bytes / vídeo dedicada / Private Bytes sin ella (measure-desktop, `memory`).
+  // Diagnóstico: Private Bytes / vídeo dedicada / diferencia (measure-desktop, `memory`).
   const c = (m) => m.join(' / ');
   console.log(
-    `    columnas (Private Bytes / vídeo dedicada / sin ella): picos ${r.columns.peak_pass.map(c).join(' · ')} · ` +
-      `reposo 1 ${c(r.columns.rest1_60s[0])} · reposo final ${c(r.columns.rest_60s[0])} · vídeo dedicada en el ` +
-      `reposo final ${r.video_rest_growth >= 0 ? '+' : ''}${Math.round(r.video_rest_growth * 100)} % sobre el primero`,
+    `    diagnóstico (Private Bytes / vídeo dedicada / diferencia): picos ${r.columns.peak_pass.map(c).join(' · ')} · ` +
+      `reposo 1 ${c(r.columns.rest1_60s[0])} · reposo final ${c(r.columns.rest_60s[0])}`,
   );
+  // Una GPU con memoria de vídeo dedicada no es la integrada: el PC no tiene (o Windows no la dio).
+  if (perf.memory_rest_60s.video_mb > 0) {
+    console.log(
+      `    AVISO: medido con una GPU dedicada (${perf.gpu.adapter}, ${perf.memory_rest_60s.video_mb} MB de vídeo ` +
+        'dedicada en reposo): Windows suma memoria de la tarjeta y la cifra de RNF-03 no es comparable',
+    );
+  }
 }
 for (const { name, perf, maxRestMb } of rows) {
   const rest = perf?.rnf03?.rest_60s_mb;
@@ -138,14 +134,6 @@ for (const { name, perf, maxRestMb } of rows) {
     console.error(`FALLO: ${name}, reposo final a 60 s de ${rest} MB (máximo ${maxRestMb})`);
     failed = true;
   }
-}
-// Con dos GPU, cada medida de alta-densidad tiene que haber corrido en la suya.
-const highDensity = rows.filter((r) => r.name.startsWith('alta-densidad-') && r.perf);
-if (gpus.length > 1 && new Set(highDensity.map((r) => r.perf.gpu.adapter)).size < 2) {
-  console.error(
-    `FALLO: alta-densidad no corrió en dos GPU distintas (${highDensity.map((r) => r.perf.gpu.adapter).join(', ')})`,
-  );
-  failed = true;
 }
 if (total > MAX_SECONDS) {
   console.error(`FALLO: test:memoria tardó ${total} s (máximo ${MAX_SECONDS})`);

@@ -29,7 +29,7 @@
 //   recorridas enteras antes de los recorridos del documento: solo cuentan el pico y el reposo final
 //   a 60 s.
 //   Con --gpu low-power o high-performance, en la GPU integrada o en la dedicada, la que sea la de la
-//   pantalla (test:memoria mide alta-densidad en cada GPU del PC). Esta fase y la vacía anotan la GPU
+//   pantalla (test:memoria mide con la integrada). Esta fase y la vacía anotan la GPU
 //   y el backend de Skia que usó la WebView2. --browser-args, argumentos de más para comparaciones A/B.
 // Fase sin documento, «empty» (solo con --phase empty): la app sin ningún documento abierto (la
 //   pantalla vacía), con --scale y --window como la de rendimiento. Private Bytes al aparecer y a 20 s
@@ -83,19 +83,18 @@ const phase = option('--phase', 'all');
 const pdf = resolve(option('--pdf', join(ROOT, 'corpus', 'derivado', 'pdf-cervantes-mil-paginas.pdf')));
 const output = resolve(ROOT, option('--output', `.arnes/h0-desktop-${mode}.json`));
 const MAX_PAGES_IN_DOM = 10;
-// RNF-03 (brief.md). Con RNF03_CORRECTED, las reglas usan los Private Bytes sin la memoria de vídeo
-// dedicada (`memory`); sin él, los Private Bytes tal cual. Se informa de las tres columnas siempre.
-const RNF03_CORRECTED = false;
+// RNF-03 (brief.md): Private Bytes de todo el árbol, medidos con la GPU integrada (test:memoria usa
+// --gpu low-power). Con una dedicada, Windows suma memoria de la tarjeta y la cifra no es comparable;
+// la memoria de vídeo dedicada y la diferencia se informan solo como diagnóstico (`memory`).
 const REST_MAX_MB = 400;
 const PEAK_MAX_MB = 700;
 // La memoria no crece al repetir: el reposo final, como mucho un 5 % sobre el reposo tras el primer
-// recorrido (tasks.md, «Suite y medida»). Con RNF03_CORRECTED, la misma regla para la memoria de vídeo
-// dedicada (sin límite absoluto; con la GPU integrada es 0 y no crece).
+// recorrido (tasks.md, «Suite y medida»).
 const MAX_REST_GROWTH = 0.05;
 const scale = option('--scale');
 // --gpu low-power|high-performance: la WebView2 en la GPU integrada o en la dedicada, la elija
 // Windows como la elija (en un portátil, según el monitor al que vaya la ventana). test:memoria mide
-// alta-densidad en cada GPU del PC (tasks.md, «Suite y medida»). Sin --gpu, la que dé Windows.
+// con la integrada (tasks.md, «Suite y medida»). Sin --gpu, la que dé Windows.
 const GPU_SWITCHES = {
   'low-power': '--force_low_power_gpu',
   'high-performance': '--force_high_performance_gpu',
@@ -157,7 +156,8 @@ function dataFolder(root) {
  * Memoria del árbol de la app (pdefinitive.exe y sus msedgewebview2.exe), en MB, en tres columnas:
  * `private_mb`, los Private Bytes; `video_mb`, la memoria de vídeo dedicada que Windows atribuye a
  * esos procesos (en una GPU dedicada, la carga en sus Private Bytes; en una integrada es 0); y
- * `rnf03_mb`, la diferencia. `mb` es la cifra con la que se aplican las reglas de RNF-03.
+ * `minus_video_mb`, la diferencia. `mb`, la cifra de RNF-03, son los Private Bytes; las otras dos
+ * columnas son diagnóstico.
  */
 function memory(root) {
   // La app y sus WebView2. En `dev` el árbol incluye además pnpm, node y cargo: no cuentan.
@@ -177,10 +177,10 @@ function memory(root) {
   const figures = {
     private_mb: mb(privateBytes),
     video_mb: mb(video),
-    rnf03_mb: mb(privateBytes - video),
+    minus_video_mb: mb(privateBytes - video),
   };
   return {
-    mb: RNF03_CORRECTED ? figures.rnf03_mb : figures.private_mb,
+    mb: figures.private_mb,
     ...figures,
     processes: processes.length,
     breakdown,
@@ -554,7 +554,7 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
   const peakOf = (key, ...segments) =>
     Math.max(...samples.filter((m) => segments.includes(m.segment)).map((m) => m[key]));
   const peakColumns = (...segments) =>
-    ['private_mb', 'video_mb', 'rnf03_mb'].map((k) => peakOf(k, ...segments));
+    ['private_mb', 'video_mb', 'minus_video_mb'].map((k) => peakOf(k, ...segments));
   result.curve_s_segment_total_gpu = samples.map((m) => [
     m.s,
     m.segment,
@@ -563,8 +563,6 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
   ]);
   result.ca2_pages_ok = Math.max(...passes.map((p) => p.max)) <= MAX_PAGES_IN_DOM;
   const growth = result.memory_rest_60s.mb / result.memory_rest1_60s.mb - 1;
-  const videoFirst = result.memory_rest1_60s.video_mb;
-  const videoGrowth = videoFirst > 0 ? result.memory_rest_60s.video_mb / videoFirst - 1 : 0;
   result.rnf03 = {
     rest1_60s_mb: result.memory_rest1_60s.mb,
     rest_60s_mb: result.memory_rest_60s.mb,
@@ -574,15 +572,13 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
     rest_ok: result.memory_rest_60s.mb < REST_MAX_MB,
     peak_ok: result.memory_peak.mb < PEAK_MAX_MB,
     rest_growth_ok: growth <= MAX_REST_GROWTH,
-    video_rest_growth: Math.round(videoGrowth * 1000) / 1000,
-    video_rest_growth_ok: !RNF03_CORRECTED || videoGrowth <= MAX_REST_GROWTH,
-    // Las mismas muestras en sus tres columnas (Private Bytes, vídeo dedicada, RNF-03).
+    // Diagnóstico: las mismas muestras en sus tres columnas (Private Bytes, vídeo dedicada, diferencia).
     columns: Object.fromEntries(
       [
         ['peak_pass', result.memory_peak_pass],
         ['rest1_60s', [result.memory_rest1_60s]],
         ['rest_60s', [result.memory_rest_60s]],
-      ].map(([k, ms]) => [k, ms.map((m) => [m.private_mb, m.video_mb, m.rnf03_mb])]),
+      ].map(([k, ms]) => [k, ms.map((m) => [m.private_mb, m.video_mb, m.minus_video_mb])]),
     ),
     // Picos de cada columna por separado, por recorrido y en toda la medida.
     column_peaks: {
@@ -590,11 +586,7 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
       all: peakColumns('open', 'panel', 'pass1', 'rest1', 'pass2', 'pass3', 'rest'),
     },
   };
-  result.rnf03_memory_ok =
-    result.rnf03.rest_ok &&
-    result.rnf03.peak_ok &&
-    result.rnf03.rest_growth_ok &&
-    result.rnf03.video_rest_growth_ok;
+  result.rnf03_memory_ok = result.rnf03.rest_ok && result.rnf03.peak_ok && result.rnf03.rest_growth_ok;
   if (ca5) result.ca5_ok = result.rnf03.rest_ok && result.rnf03.peak_ok;
   // Resolución de cada página (tasks.md, «Pintado a zum alto»).
   const sharpMs = passes.map((p) => p.sharp_after_stop_ms);
@@ -834,8 +826,8 @@ try {
   writeFileSync(output, JSON.stringify(result, null, 2));
   console.log(`Detalle: ${output}`);
 }
-/** Las tres columnas de una muestra de memoria: Private Bytes / vídeo dedicada / RNF-03. */
-const columns = (m) => `${m.private_mb} / ${m.video_mb} / ${m.rnf03_mb}`;
+/** Las tres columnas de una muestra de memoria: Private Bytes / vídeo dedicada / diferencia (diagnóstico). */
+const columns = (m) => `${m.private_mb} / ${m.video_mb} / ${m.minus_video_mb}`;
 if (result.empty) {
   const e = result.empty;
   console.log(
@@ -844,7 +836,7 @@ if (result.empty) {
       `renderer a 60 s ${e.memory_60s.breakdown.renderer ?? '-'}`,
   );
   console.log(
-    `Sin documento, a 60 s (MB; Private Bytes / vídeo dedicada / RNF-03): ${columns(e.memory_60s)}`,
+    `Sin documento, a 60 s (MB; Private Bytes / vídeo dedicada / diferencia): ${columns(e.memory_60s)}`,
   );
 }
 const perf = result.performance?.skipped ? null : result.performance;
@@ -874,11 +866,9 @@ if (perf?.rnf03) {
       `GPU en el pico ${perf.memory_peak.breakdown['gpu-process'] ?? '-'}`,
   );
   console.log(
-    `Columnas (MB; Private Bytes / vídeo dedicada / RNF-03; reglas con ${RNF03_CORRECTED ? 'RNF-03' : 'Private Bytes'}): ` +
+    `Diagnóstico (MB; Private Bytes / vídeo dedicada / diferencia): ` +
       `abierto ${columns(perf.memory_open)} · pico ${columns(perf.memory_peak)} · reposo tras el primer ` +
-      `recorrido ${columns(perf.memory_rest1_60s)} · reposo final ${columns(perf.memory_rest_60s)} · ` +
-      `vídeo dedicada en el reposo final ${perf.rnf03.video_rest_growth >= 0 ? '+' : ''}` +
-      `${Math.round(perf.rnf03.video_rest_growth * 100)} % sobre el primero`,
+      `recorrido ${columns(perf.memory_rest1_60s)} · reposo final ${columns(perf.memory_rest_60s)}`,
   );
   const z = perf.resolution_at_rest;
   const n = perf.normal_scroll;
@@ -909,10 +899,6 @@ const failures = [
     perf?.rnf03 &&
     !perf.rnf03.rest_growth_ok &&
     `RNF-03 (reposo final > reposo tras el primer recorrido + ${MAX_REST_GROWTH * 100} %)`,
-  rules &&
-    perf?.rnf03 &&
-    !perf.rnf03.video_rest_growth_ok &&
-    `RNF-03 (vídeo dedicada: reposo final > el primero + ${MAX_REST_GROWTH * 100} %)`,
   rules &&
     perf?.resolution &&
     !perf.resolution.sharp_ok &&

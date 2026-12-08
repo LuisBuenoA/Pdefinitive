@@ -66,8 +66,12 @@ export function wheelZoom(scale: number, deltaY: number, deltaMode: number): Zoo
   return { mode: 'percent', percent: clampPercent(percentOf(scale) * Math.exp(-pixels * WHEEL_PER_PIXEL)) };
 }
 
-/** El pellizco del touchpad llega como deltaY pequeños: más de esto por evento es una rueda. */
-const PINCH_MAX_DELTA = 10;
+/**
+ * El pellizco del touchpad llega como deltaY pequeños: más de esto por evento es una rueda (una muesca
+ * son unos 100 px). Con la máquina cargada, Chromium junta varios eventos en uno: con la CPU frenada
+ * ×6, deltaY de hasta −11 (cierre de H1, CI de Linux). 50 px es un pellizco de ×1,65 en un evento.
+ */
+const PINCH_MAX_DELTA = 50;
 
 /**
  * Ctrl+rueda que es un pellizco del touchpad. Chromium (también WebView2) y Firefox lo mandan así:
@@ -99,6 +103,20 @@ export function parsePercent(text: string): number | null {
   if (!match) return null;
   const value = Number(match[1].replace(',', '.'));
   return Number.isFinite(value) ? clampPercent(value) : null;
+}
+
+/**
+ * Desde dónde calcula el siguiente cambio de zum el desplazamiento anclado: el exacto del cambio
+ * anterior (`last`) si la vista sigue ahí, o el que tiene (`now`). El contenedor redondea su
+ * desplazamiento a píxeles enteros; en un pellizco, con muchos cambios seguidos, partir de lo
+ * redondeado acumulaba el error de cada paso (4,5 px en un test de CA4).
+ */
+export function zoomScrollBase(
+  now: { left: number; top: number },
+  last: { left: number; top: number } | null,
+): { left: number; top: number } {
+  const there = last !== null && Math.abs(now.left - last.left) < 1 && Math.abs(now.top - last.top) < 1;
+  return there ? last : now;
 }
 
 /**

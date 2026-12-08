@@ -72,7 +72,7 @@ Cada hito termina con un recorrido de extremo a extremo automatizado sobre la ap
 ## 7. Requisitos no funcionales
 - **RNF-01 Plataformas:** Windows 10/11 x64, macOS (Apple Silicon e Intel), Linux x64 (AppImage y .deb), web en Chromium, Firefox y Safari recientes.
 - **RNF-02 Rendimiento:** constitución §5.
-- **RNF-03:** con un PDF de 1.000 páginas abierto, la app usa < 400 MB (Private Bytes de todo el árbol de procesos) en reposo, medidos 60 s después de la última interacción. Se admiten picos de la caché del motor web durante el uso, siempre que estén acotados (< 700 MB) y no crezcan con el tamaño del documento ni con recorridos repetidos.
+- **RNF-03:** con un PDF de 1.000 páginas abierto, la app usa < 400 MB (Private Bytes de todo el árbol de procesos, medidos con la GPU integrada; con una GPU dedicada, Windows suma memoria de la tarjeta y la cifra no es comparable) en reposo, medidos 60 s después de la última interacción. Se admiten picos de la caché del motor web durante el uso, siempre que estén acotados (< 700 MB) y no crezcan con el tamaño del documento ni con recorridos repetidos.
 - **RNF-04 Privacidad y offline:** constitución §1 y §2; la CSP no permite ningún origen remoto.
 - **RNF-05 Robustez:** un PDF corrupto o malicioso no tumba la app: falla la pestaña con un mensaje, el resto sigue.
 - **RNF-06 Licencia y reproducibilidad:** MIT, versiones fijadas, SHA-256 publicados de cada artefacto.
