@@ -1,13 +1,18 @@
 // `pnpm test:memoria` (solo Windows; tasks.md, «Suite y medida»): la fase de rendimiento de
-// measure-desktop.mjs sobre el build de release, en dos configuraciones y con las mismas reglas
+// measure-desktop.mjs sobre el build de release, con las mismas reglas en todas las configuraciones
 // (RNF-03 y la resolución de cada página):
-//   - pc: la pantalla del PC, donde Windows abra la ventana; el PDF de 1.005 páginas entero;
+//   - pc: la pantalla del PC, donde Windows abra la ventana, y la GPU que Windows le dé;
 //   - alta-densidad: WebView2 a escala 2 y 1.440 × 900 px CSS (2.880 × 1.800 de dispositivo, aunque
-//     no quepa en la pantalla); 300 páginas en cada recorrido. Representa Windows con pantallas 4K o
-//     al 200 %, no el Mac (WKWebView), que aquí no se puede medir. Con las páginas invertidas y la
-//     búsqueda «que» (resaltados en casi todas): el modo noche y la búsqueda no pueden subir su
-//     reposo por encima de 370 MB (decisión del mantenedor, 2026-12-08).
-// Cada una con plazo (y su salida entera en .arnes/memoria-<nombre>.log). Todo, en 10 min como mucho.
+//     no quepa en la pantalla). Representa Windows con pantallas 4K o al 200 %, no el Mac (WKWebView),
+//     que aquí no se puede medir. Con las páginas invertidas y la búsqueda «que» (resaltados en casi
+//     todas): el modo noche y la búsqueda no pueden subir su reposo por encima de 370 MB (decisión del
+//     mantenedor, 2026-12-08). Se mide en cada GPU del PC, elegida por la app (--gpu low-power y
+//     high-performance), sin depender del monitor conectado; con una sola GPU, una vez (decisión del
+//     mantenedor, 2026-12-08: RNF-03 se cumple en las dos GPU).
+// Cada recorrido llega hasta la página 200 del PDF de 1.005 páginas: con tres configuraciones, las
+// tres caben en 10 min. Cada una con plazo (y su salida entera en .arnes/memoria-<nombre>.log), sin
+// pasar entre todas de 10 min.
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,28 +20,64 @@ import { runWithTimeout } from './with-timeout.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_SECONDS = 600;
-const CONFIGS = [
-  { name: 'pc', seconds: 390, args: [] },
-  // Con el modo noche y una búsqueda con resaltados en casi todas las páginas (tramo 3).
-  {
-    name: 'alta-densidad',
-    seconds: 270,
-    args: ['--scale', '2', '--window', '2880x1800', '--pages', '300', '--night-search', 'que'],
-    maxRestMb: 370,
-  },
-];
+const PAGES = ['--pages', '200'];
+const HIGH_DENSITY = ['--scale', '2', '--window', '2880x1800', ...PAGES, '--night-search', 'que'];
+
+/** Las GPU físicas del PC (adaptadores PCI: deja fuera el adaptador básico y los de escritorio remoto). */
+function physicalGpus() {
+  const out = execFileSync(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      "Get-CimInstance Win32_VideoController | Where-Object { $_.PNPDeviceID -like 'PCI\\*' } | " +
+        'Select-Object -ExpandProperty Name',
+    ],
+    { encoding: 'utf8', windowsHide: true },
+  );
+  return out
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
 
 if (process.platform !== 'win32') throw new Error('test:memoria solo funciona en Windows (WebView2)');
+const gpus = physicalGpus();
+const CONFIGS = [
+  { name: 'pc', seconds: 240, args: PAGES },
+  ...(gpus.length > 1
+    ? [
+        {
+          name: 'alta-densidad-bajo-consumo',
+          seconds: 240,
+          args: [...HIGH_DENSITY, '--gpu', 'low-power'],
+          maxRestMb: 370,
+        },
+        {
+          name: 'alta-densidad-alto-rendimiento',
+          seconds: 240,
+          args: [...HIGH_DENSITY, '--gpu', 'high-performance'],
+          maxRestMb: 370,
+        },
+      ]
+    : [{ name: 'alta-densidad', seconds: 240, args: HIGH_DENSITY, maxRestMb: 370 }]),
+];
+
+console.log(`GPU del PC: ${gpus.join(', ') || '(ninguna PCI)'}`);
 const start = Date.now();
 const rows = [];
 let failed = false;
 for (const config of CONFIGS) {
   const json = join('.arnes', `memoria-${config.name}.json`);
   const log = join('.arnes', `memoria-${config.name}.log`);
-  console.log(`▶ ${config.name} (plazo ${config.seconds} s) → ${log}`);
+  // Plazo propio, sin pasar del total de 10 min.
+  const left = Math.floor((start + MAX_SECONDS * 1000 - Date.now()) / 1000);
+  const seconds = Math.max(30, Math.min(config.seconds, left));
+  console.log(`▶ ${config.name} (plazo ${seconds} s) → ${log}`);
   const t0 = Date.now();
   const { code, timedOut } = await runWithTimeout({
-    seconds: config.seconds,
+    seconds,
     command: [
       'node',
       'tools/measure-desktop.mjs',
@@ -72,7 +113,8 @@ for (const { name, s, perf } of rows) {
   const r = perf.rnf03;
   const atRest = perf.resolution_at_rest;
   console.log(
-    `  ${name} (${s} s; devicePixelRatio ${perf.dpr}, vista ${perf.view}): abierto ${perf.memory_open.mb} · ` +
+    `  ${name} (${s} s; GPU ${perf.gpu.adapter} (${perf.gpu.skia}), devicePixelRatio ${perf.dpr}, ` +
+      `vista ${perf.view}): abierto ${perf.memory_open.mb} · ` +
       `pico 1 ${r.peak_pass_mb[0]} · reposo 1 a 20 s ${perf.memory_rest1_20s.mb} y 60 s ${r.rest1_60s_mb} · ` +
       `picos 2 y 3 ${r.peak_pass_mb.slice(1).join(' / ')} · reposo final a 20 s ${perf.memory_rest_20s.mb} y ` +
       `60 s ${r.rest_60s_mb} (${r.rest_growth >= 0 ? '+' : ''}${Math.round(r.rest_growth * 100)} %) · ` +
@@ -89,6 +131,14 @@ for (const { name, perf, maxRestMb } of rows) {
     console.error(`FALLO: ${name}, reposo final a 60 s de ${rest} MB (máximo ${maxRestMb})`);
     failed = true;
   }
+}
+// Con dos GPU, cada medida de alta-densidad tiene que haber corrido en la suya.
+const highDensity = rows.filter((r) => r.name.startsWith('alta-densidad-') && r.perf);
+if (gpus.length > 1 && new Set(highDensity.map((r) => r.perf.gpu.adapter)).size < 2) {
+  console.error(
+    `FALLO: alta-densidad no corrió en dos GPU distintas (${highDensity.map((r) => r.perf.gpu.adapter).join(', ')})`,
+  );
+  failed = true;
 }
 if (total > MAX_SECONDS) {
   console.error(`FALLO: test:memoria tardó ${total} s (máximo ${MAX_SECONDS})`);

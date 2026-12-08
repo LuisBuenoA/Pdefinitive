@@ -55,7 +55,9 @@ const describe = (processes) =>
 const STEPS = [
   { name: 'rapida', seconds: 180, command: ['pnpm', 'test:rapido'] },
   { name: 'build-web', seconds: 180, command: ['pnpm', 'build'] },
-  // globalTimeout de Playwright: 420 s (playwright.config.ts), por debajo de este plazo.
+  // globalTimeout de Playwright: 420 s (playwright.config.ts), por debajo de este plazo. La suite
+  // corre en local: Chromium y Firefox. WebKit va solo en la CI, que lanza Playwright con CI=true
+  // (playwright.config.ts, `projects`). El vigilante de cierre sigue para los dos.
   {
     name: 'playwright',
     seconds: 480,

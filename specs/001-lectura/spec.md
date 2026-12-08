@@ -6,6 +6,7 @@
 > - 2026-12-03: la ñ en F-04 y CA8, y la raya de la pestaña activa en «Aspecto».
 > - 2026-12-07: CA4 pide también la nitidez por encima del tope de la base: la zona visible, píxel a píxel con el motor y sin costuras entre teselas, como mucho 300 ms después de parar.
 > - 2026-12-08: CA4 escribe la tolerancia de las teselas tal como se comprueba: cada tesela, píxel a píxel con el render de su región; la zona visible, cubierta sin huecos ni solapes y a 2 niveles o menos (de 255) de un render único, porque PDFium no es invariante a la traslación.
+> - 2026-12-08: WebKit se comprueba solo en la CI de Linux (Ubuntu, imagen oficial de Playwright). En local, Chromium y Firefox: el WebKit de Playwright para Windows deja procesos vivos al cerrar y llegó a dejar de componer fotogramas («Cómo se comprueban»).
 
 ## Objetivo
 Leer uno o varios PDF con comodidad, igual en la web y en el escritorio:
@@ -223,7 +224,7 @@ El mantenedor revisó y aprobó la maqueta el 2026-12-03 (brief §5).
 ## Criterios de aceptación
 
 **Cómo se comprueban, salvo que el criterio diga otra cosa:**
-- Con Playwright sobre el build web, en Chromium, Firefox y WebKit, en local y en la CI.
+- Con Playwright sobre el build web: en Chromium y Firefox, en local y en la CI; en WebKit, en la CI de Linux (Ubuntu, con la imagen oficial de Playwright).
 - Con fixtures nuevos generados por `tools/generate-fixtures.mjs`:
   - uno con contraseña;
   - uno con índice anidado;

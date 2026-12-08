@@ -38,9 +38,12 @@ export default defineConfig({
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,
   },
+  // WebKit, solo en la CI (Ubuntu, con la imagen oficial de Playwright). El WebKit de Playwright para
+  // Windows deja procesos vivos al cerrar y llegó a dejar de componer fotogramas (decisión del
+  // mantenedor, 2026-12-08; spec 001, «Cómo se comprueban»). En local, Chromium y Firefox.
   projects: [
     { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
     { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
-    { name: 'webkit', use: { ...devices['Desktop Safari'] } },
+    ...(process.env.CI ? [{ name: 'webkit', use: { ...devices['Desktop Safari'] } }] : []),
   ],
 });

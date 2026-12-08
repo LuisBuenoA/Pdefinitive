@@ -32,6 +32,12 @@ export default class HangReporter {
     rmSync(RESULT_FILE, { force: true });
     const limit = config.globalTimeout;
     say(`inicio: ${this.total} tests, ${config.workers} workers, globalTimeout ${limit / 1000} s`);
+    // En GitHub Actions, los tests de cada navegador como anotación del job: se ve sin descargar el
+    // log que WebKit corre en la CI (en local solo corren Chromium y Firefox).
+    if (process.env.GITHUB_ACTIONS) {
+      const perProject = suite.suites.map((p) => `${p.title} ${p.allTests().length}`).join(', ');
+      console.log(`::notice title=Playwright::${this.total} tests: ${perProject}`);
+    }
     if (limit > SNAPSHOT_BEFORE_MS) {
       this.timer = setTimeout(() => {
         this.snapshot = this.pending(`a ${SNAPSHOT_BEFORE_MS / 1000} s de agotar el globalTimeout`);

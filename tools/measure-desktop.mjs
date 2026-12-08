@@ -3,7 +3,7 @@
 //                                  [--pdf RUTA] [--dump] [--output .arnes/h0-desktop-<mode>.json]
 //                                  [--exe RUTA] [--sharpest] [--scale N] [--window ANCHOxALTO]
 //                                  [--pages N] [--zoom N] [--panel] [--night-search TEXTO] [--ca5]
-//                                  [--low-power-gpu]
+//                                  [--gpu low-power|high-performance] [--browser-args "…"]
 // release: src-tauri/target/release/pdefinitive.exe (antes: `pnpm tauri build --no-bundle`), u otro
 // ejecutable con --exe.
 // dev: `pnpm tauri dev` con el PDF como argumento de la app (solo la fase de rendimiento).
@@ -28,6 +28,9 @@
 //   puntual, fuera de la suite y de test:memoria), a 400 %, con el panel abierto y sus miniaturas
 //   recorridas enteras antes de los recorridos del documento: solo cuentan el pico y el reposo final
 //   a 60 s.
+//   Con --gpu low-power o high-performance, en la GPU integrada o en la dedicada, la que sea la de la
+//   pantalla (test:memoria mide alta-densidad en cada GPU del PC). Esta fase y la vacía anotan la GPU
+//   y el backend de Skia que usó la WebView2. --browser-args, argumentos de más para comparaciones A/B.
 // Fase sin documento, «empty» (solo con --phase empty): la app sin ningún documento abierto (la
 //   pantalla vacía), con --scale y --window como la de rendimiento. Private Bytes al aparecer y a 20 s
 //   y 60 s; con --dump, los asignadores a 60 s. Es lo que cuesta WebView2 de base con esa ventana:
@@ -86,13 +89,23 @@ const PEAK_MAX_MB = 700;
 // recorrido (tasks.md, «Suite y medida»).
 const MAX_REST_GROWTH = 0.05;
 const scale = option('--scale');
-// --low-power-gpu (diagnóstico, fuera de test:memoria): la WebView2 en la GPU integrada. En un portátil
-// con dos GPU y un monitor externo como pantalla principal, Windows le da la dedicada y su proceso GPU
-// ocupa unos 110 MB más con la app vacía; así se compara con las medidas hechas en la pantalla del
-// portátil (tramo 3).
+// --gpu low-power|high-performance: la WebView2 en la GPU integrada o en la dedicada, la elija
+// Windows como la elija (en un portátil, según el monitor al que vaya la ventana). test:memoria mide
+// alta-densidad en cada GPU del PC (tasks.md, «Suite y medida»). Sin --gpu, la que dé Windows.
+const GPU_SWITCHES = {
+  'low-power': '--force_low_power_gpu',
+  'high-performance': '--force_high_performance_gpu',
+};
+const gpuChoice = option('--gpu');
+if (gpuChoice && !GPU_SWITCHES[gpuChoice])
+  throw new Error(`--gpu: low-power o high-performance, no ${gpuChoice}`);
+// --browser-args "…": argumentos de más para la WebView2, solo para comparaciones A/B (diagnóstico).
+// Se suman a los de tauri.conf.json; uno que ya esté allí (p. ej. --disable-features) lo sustituiría.
+const extraBrowserArgs = (option('--browser-args') ?? '').split(' ').filter(Boolean);
 const browserArgs = [
   ...(scale ? [`--force-device-scale-factor=${scale}`] : []),
-  ...(args.includes('--low-power-gpu') ? ['--force_low_power_gpu'] : []),
+  ...(gpuChoice ? [GPU_SWITCHES[gpuChoice]] : []),
+  ...extraBrowserArgs,
 ];
 // --window ANCHOxALTO: área de cliente de la ventana en píxeles físicos (alta densidad, 2880x1800
 // con --scale 2: 1.440 × 900 px CSS, donde una Carta a 150 % mide 2.448 × 3.168 px).
@@ -152,6 +165,20 @@ function memory(root) {
   return { mb: mb(total), processes: processes.length, breakdown };
 }
 
+/** La GPU que usa la WebView2 y el backend de Skia, de SystemInfo (lo mismo que edge://gpu). */
+async function gpuInUse(browser) {
+  const session = await browser.newBrowserCDPSession();
+  try {
+    const { gpu } = await session.send('SystemInfo.getInfo');
+    const renderer = gpu.auxAttributes?.glRenderer ?? '';
+    // «ANGLE (NVIDIA, NVIDIA GeForce GTX 1650 Ti (0x00001F95) Direct3D11 …)» → el nombre del adaptador.
+    const adapter = /^ANGLE \([^,]+, (.+?) \(0x/.exec(renderer)?.[1] ?? renderer;
+    return { adapter, skia: gpu.auxAttributes?.skiaBackendType ?? null };
+  } finally {
+    await session.detach();
+  }
+}
+
 /** Volcado `memory-infra` de la WebView2 (cdp.mjs, `memoryDump`). */
 async function memoryDump(browser) {
   const session = await browser.newBrowserCDPSession();
@@ -203,6 +230,7 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
   const page = await appPage(browser);
   await page.locator('[data-page="1"][data-state="painted"]').waitFor({ timeout: 60_000 });
   result.moved_to_scale = await placing;
+  result.gpu = await gpuInUse(browser);
   Object.assign(
     result,
     await page.evaluate(() => {
@@ -542,6 +570,7 @@ async function emptyPhase() {
     await page.locator('.empty button.primary').waitFor({ timeout: 60_000 });
     await placing;
     await sleep(1500); // ya redimensionada y repintada
+    result.gpu = await gpuInUse(browser);
     const start = Date.now();
     Object.assign(
       result,
@@ -758,7 +787,7 @@ try {
 if (result.empty) {
   const e = result.empty;
   console.log(
-    `Sin documento (MB; devicePixelRatio ${e.dpr}, vista ${e.view}): al aparecer ${e.memory_shown.mb} · ` +
+    `Sin documento (MB; GPU ${e.gpu.adapter} (${e.gpu.skia}), devicePixelRatio ${e.dpr}, vista ${e.view}): al aparecer ${e.memory_shown.mb} · ` +
       `20 s ${e.memory_20s.mb} · 60 s ${e.memory_60s.mb} · GPU a 60 s ${e.memory_60s.breakdown['gpu-process'] ?? '-'} · ` +
       `renderer a 60 s ${e.memory_60s.breakdown.renderer ?? '-'}`,
   );
@@ -777,7 +806,8 @@ if (perf?.rnf03) {
           : ''),
     );
   console.log(
-    `Primera página ${perf.open_to_first_page_ms} ms · devicePixelRatio ${perf.dpr} · vista ${perf.view} · ` +
+    `GPU ${perf.gpu.adapter} (${perf.gpu.skia}) · ` +
+      `Primera página ${perf.open_to_first_page_ms} ms · devicePixelRatio ${perf.dpr} · vista ${perf.view} · ` +
       `lienzo ${perf.canvas ? `${perf.canvas.width}×${perf.canvas.height} (${perf.canvas.mp} MP)` : '-'} · ` +
       `páginas en el DOM ≤ ${Math.max(...perf.scroll.map((p) => p.max))}`,
   );
