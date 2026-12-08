@@ -65,6 +65,7 @@ import {
   memoryDump as dumpMemory,
   placeOnSharpestMonitor,
   processTree,
+  processTreeWithVideo,
   resizeWindow,
   shutdown,
   sleep,
@@ -82,11 +83,14 @@ const phase = option('--phase', 'all');
 const pdf = resolve(option('--pdf', join(ROOT, 'corpus', 'derivado', 'pdf-cervantes-mil-paginas.pdf')));
 const output = resolve(ROOT, option('--output', `.arnes/h0-desktop-${mode}.json`));
 const MAX_PAGES_IN_DOM = 10;
-// RNF-03 (brief.md).
+// RNF-03 (brief.md). Con RNF03_CORRECTED, las reglas usan los Private Bytes sin la memoria de vídeo
+// dedicada (`memory`); sin él, los Private Bytes tal cual. Se informa de las tres columnas siempre.
+const RNF03_CORRECTED = false;
 const REST_MAX_MB = 400;
 const PEAK_MAX_MB = 700;
 // La memoria no crece al repetir: el reposo final, como mucho un 5 % sobre el reposo tras el primer
-// recorrido (tasks.md, «Suite y medida»).
+// recorrido (tasks.md, «Suite y medida»). Con RNF03_CORRECTED, la misma regla para la memoria de vídeo
+// dedicada (sin límite absoluto; con la GPU integrada es 0 y no crece).
 const MAX_REST_GROWTH = 0.05;
 const scale = option('--scale');
 // --gpu low-power|high-performance: la WebView2 en la GPU integrada o en la dedicada, la elija
@@ -149,20 +153,39 @@ function dataFolder(root) {
   return { identifier, expected, used: used ?? null, exists: existsSync(expected), ok };
 }
 
-/** Private Bytes del árbol de la app (pdefinitive.exe y sus msedgewebview2.exe), en MB. */
+/**
+ * Memoria del árbol de la app (pdefinitive.exe y sus msedgewebview2.exe), en MB, en tres columnas:
+ * `private_mb`, los Private Bytes; `video_mb`, la memoria de vídeo dedicada que Windows atribuye a
+ * esos procesos (en una GPU dedicada, la carga en sus Private Bytes; en una integrada es 0); y
+ * `rnf03_mb`, la diferencia. `mb` es la cifra con la que se aplican las reglas de RNF-03.
+ */
 function memory(root) {
   // La app y sus WebView2. En `dev` el árbol incluye además pnpm, node y cargo: no cuentan.
-  const processes = processTree(root).filter((p) => /pdefinitive|msedgewebview2/i.test(p.Name));
+  const processes = processTreeWithVideo(root).filter((p) => /pdefinitive|msedgewebview2/i.test(p.Name));
   const mb = (bytes) => Math.round(bytes / 1048576);
   const breakdown = {};
+  const videoBreakdown = {};
   for (const p of processes) {
     const type = /pdefinitive/i.test(p.Name)
       ? 'app'
       : (/--type=([\w-]+)/.exec(p.CommandLine ?? '')?.[1] ?? 'browser');
     breakdown[type] = (breakdown[type] ?? 0) + mb(Number(p.PrivatePageCount));
+    if (p.Dedicated > 0) videoBreakdown[type] = (videoBreakdown[type] ?? 0) + mb(p.Dedicated);
   }
-  const total = processes.reduce((s, p) => s + Number(p.PrivatePageCount), 0);
-  return { mb: mb(total), processes: processes.length, breakdown };
+  const privateBytes = processes.reduce((s, p) => s + Number(p.PrivatePageCount), 0);
+  const video = processes.reduce((s, p) => s + p.Dedicated, 0);
+  const figures = {
+    private_mb: mb(privateBytes),
+    video_mb: mb(video),
+    rnf03_mb: mb(privateBytes - video),
+  };
+  return {
+    mb: RNF03_CORRECTED ? figures.rnf03_mb : figures.private_mb,
+    ...figures,
+    processes: processes.length,
+    breakdown,
+    video_breakdown: videoBreakdown,
+  };
 }
 
 /** La GPU que usa la WebView2 y el backend de Skia, de SystemInfo (lo mismo que edge://gpu). */
@@ -526,6 +549,12 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
     samples.filter((m) => segments.includes(m.segment)).reduce((a, b) => (b.mb > a.mb ? b : a));
   result.memory_peak_pass = passes.map((_, i) => peak(`pass${i + 1}`));
   result.memory_peak = peak('open', 'panel', 'pass1', 'rest1', 'pass2', 'pass3', 'rest');
+  // El pico de cada columna, muestra a muestra: el de la diferencia puede caer en otra muestra que el
+  // de los Private Bytes.
+  const peakOf = (key, ...segments) =>
+    Math.max(...samples.filter((m) => segments.includes(m.segment)).map((m) => m[key]));
+  const peakColumns = (...segments) =>
+    ['private_mb', 'video_mb', 'rnf03_mb'].map((k) => peakOf(k, ...segments));
   result.curve_s_segment_total_gpu = samples.map((m) => [
     m.s,
     m.segment,
@@ -534,6 +563,8 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
   ]);
   result.ca2_pages_ok = Math.max(...passes.map((p) => p.max)) <= MAX_PAGES_IN_DOM;
   const growth = result.memory_rest_60s.mb / result.memory_rest1_60s.mb - 1;
+  const videoFirst = result.memory_rest1_60s.video_mb;
+  const videoGrowth = videoFirst > 0 ? result.memory_rest_60s.video_mb / videoFirst - 1 : 0;
   result.rnf03 = {
     rest1_60s_mb: result.memory_rest1_60s.mb,
     rest_60s_mb: result.memory_rest_60s.mb,
@@ -543,8 +574,27 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
     rest_ok: result.memory_rest_60s.mb < REST_MAX_MB,
     peak_ok: result.memory_peak.mb < PEAK_MAX_MB,
     rest_growth_ok: growth <= MAX_REST_GROWTH,
+    video_rest_growth: Math.round(videoGrowth * 1000) / 1000,
+    video_rest_growth_ok: !RNF03_CORRECTED || videoGrowth <= MAX_REST_GROWTH,
+    // Las mismas muestras en sus tres columnas (Private Bytes, vídeo dedicada, RNF-03).
+    columns: Object.fromEntries(
+      [
+        ['peak_pass', result.memory_peak_pass],
+        ['rest1_60s', [result.memory_rest1_60s]],
+        ['rest_60s', [result.memory_rest_60s]],
+      ].map(([k, ms]) => [k, ms.map((m) => [m.private_mb, m.video_mb, m.rnf03_mb])]),
+    ),
+    // Picos de cada columna por separado, por recorrido y en toda la medida.
+    column_peaks: {
+      pass: passes.map((_, i) => peakColumns(`pass${i + 1}`)),
+      all: peakColumns('open', 'panel', 'pass1', 'rest1', 'pass2', 'pass3', 'rest'),
+    },
   };
-  result.rnf03_memory_ok = result.rnf03.rest_ok && result.rnf03.peak_ok && result.rnf03.rest_growth_ok;
+  result.rnf03_memory_ok =
+    result.rnf03.rest_ok &&
+    result.rnf03.peak_ok &&
+    result.rnf03.rest_growth_ok &&
+    result.rnf03.video_rest_growth_ok;
   if (ca5) result.ca5_ok = result.rnf03.rest_ok && result.rnf03.peak_ok;
   // Resolución de cada página (tasks.md, «Pintado a zum alto»).
   const sharpMs = passes.map((p) => p.sharp_after_stop_ms);
@@ -784,12 +834,17 @@ try {
   writeFileSync(output, JSON.stringify(result, null, 2));
   console.log(`Detalle: ${output}`);
 }
+/** Las tres columnas de una muestra de memoria: Private Bytes / vídeo dedicada / RNF-03. */
+const columns = (m) => `${m.private_mb} / ${m.video_mb} / ${m.rnf03_mb}`;
 if (result.empty) {
   const e = result.empty;
   console.log(
     `Sin documento (MB; GPU ${e.gpu.adapter} (${e.gpu.skia}), devicePixelRatio ${e.dpr}, vista ${e.view}): al aparecer ${e.memory_shown.mb} · ` +
       `20 s ${e.memory_20s.mb} · 60 s ${e.memory_60s.mb} · GPU a 60 s ${e.memory_60s.breakdown['gpu-process'] ?? '-'} · ` +
       `renderer a 60 s ${e.memory_60s.breakdown.renderer ?? '-'}`,
+  );
+  console.log(
+    `Sin documento, a 60 s (MB; Private Bytes / vídeo dedicada / RNF-03): ${columns(e.memory_60s)}`,
   );
 }
 const perf = result.performance?.skipped ? null : result.performance;
@@ -817,6 +872,13 @@ if (perf?.rnf03) {
       `reposo final 20 s ${perf.memory_rest_20s.mb} · 60 s ${r.rest_60s_mb} ` +
       `(${growth >= 0 ? '+' : ''}${growth} % sobre el primero) · ` +
       `GPU en el pico ${perf.memory_peak.breakdown['gpu-process'] ?? '-'}`,
+  );
+  console.log(
+    `Columnas (MB; Private Bytes / vídeo dedicada / RNF-03; reglas con ${RNF03_CORRECTED ? 'RNF-03' : 'Private Bytes'}): ` +
+      `abierto ${columns(perf.memory_open)} · pico ${columns(perf.memory_peak)} · reposo tras el primer ` +
+      `recorrido ${columns(perf.memory_rest1_60s)} · reposo final ${columns(perf.memory_rest_60s)} · ` +
+      `vídeo dedicada en el reposo final ${perf.rnf03.video_rest_growth >= 0 ? '+' : ''}` +
+      `${Math.round(perf.rnf03.video_rest_growth * 100)} % sobre el primero`,
   );
   const z = perf.resolution_at_rest;
   const n = perf.normal_scroll;
@@ -847,6 +909,10 @@ const failures = [
     perf?.rnf03 &&
     !perf.rnf03.rest_growth_ok &&
     `RNF-03 (reposo final > reposo tras el primer recorrido + ${MAX_REST_GROWTH * 100} %)`,
+  rules &&
+    perf?.rnf03 &&
+    !perf.rnf03.video_rest_growth_ok &&
+    `RNF-03 (vídeo dedicada: reposo final > el primero + ${MAX_REST_GROWTH * 100} %)`,
   rules &&
     perf?.resolution &&
     !perf.resolution.sharp_ok &&

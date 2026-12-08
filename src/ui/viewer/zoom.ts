@@ -66,6 +66,32 @@ export function wheelZoom(scale: number, deltaY: number, deltaMode: number): Zoo
   return { mode: 'percent', percent: clampPercent(percentOf(scale) * Math.exp(-pixels * WHEEL_PER_PIXEL)) };
 }
 
+/** El pellizco del touchpad llega como deltaY pequeños: más de esto por evento es una rueda. */
+const PINCH_MAX_DELTA = 10;
+
+/**
+ * Ctrl+rueda que es un pellizco del touchpad. Chromium (también WebView2) y Firefox lo mandan así:
+ * con `ctrlKey` pero sin la tecla Ctrl pulsada (`ctrlHeld`), en píxeles y con deltaY pequeños
+ * (el criterio de pdf.js). Una muesca de rueda son unos 100 px.
+ */
+export function isPinchWheel(
+  event: { ctrlKey: boolean; deltaMode: number; deltaX: number; deltaY: number },
+  ctrlHeld: boolean,
+): boolean {
+  return (
+    event.ctrlKey &&
+    !ctrlHeld &&
+    event.deltaMode === 0 &&
+    event.deltaX === 0 &&
+    Math.abs(event.deltaY) < PINCH_MAX_DELTA
+  );
+}
+
+/** Zum de un pellizco del touchpad: sigue a los dedos. El navegador manda deltaY = −100·ln(escala). */
+export function pinchWheelZoom(scale: number, deltaY: number): Zoom {
+  return { mode: 'percent', percent: clampPercent(percentOf(scale) * Math.exp(-deltaY / 100)) };
+}
+
 /** Porcentaje escrito: «150», «150 %», «87,5». Fuera de 25–400 se lleva al límite; si no es un
  *  número, `null`. */
 export function parsePercent(text: string): number | null {

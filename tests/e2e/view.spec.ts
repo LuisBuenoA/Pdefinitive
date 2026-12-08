@@ -137,6 +137,20 @@ test.describe('wide window', () => {
   });
 });
 
+/** El punto del documento bajo `p` (px de la ventana): su página y sus fracciones en ella. */
+const pointUnder = (page: Page, p: { x: number; y: number }) =>
+  page.evaluate((p) => {
+    const el = document.elementsFromPoint(p.x, p.y).find((e) => e instanceof HTMLElement && e.dataset.page);
+    const b = (el as HTMLElement).getBoundingClientRect();
+    return {
+      number: Number((el as HTMLElement).dataset.page),
+      fx: (p.x - b.left) / b.width,
+      fy: (p.y - b.top) / b.height,
+      w: b.width,
+      h: b.height,
+    };
+  }, p);
+
 test('CA4: Ctrl+wheel keeps the point under the pointer where it was', async ({ page, tmp }) => {
   await page.goto('/?harness');
   await openPainted(page, fixtureCopy(tmp, 'varias-paginas.pdf'));
@@ -144,18 +158,7 @@ test('CA4: Ctrl+wheel keeps the point under the pointer where it was', async ({ 
   await scrollToPage(page, 3, 100);
   const box = (await viewer(page).boundingBox())!;
   const pointer = { x: box.x + 300, y: box.y + 150 };
-  const pointAt = () =>
-    page.evaluate((p) => {
-      const el = document.elementsFromPoint(p.x, p.y).find((e) => e instanceof HTMLElement && e.dataset.page);
-      const b = (el as HTMLElement).getBoundingClientRect();
-      return {
-        number: Number((el as HTMLElement).dataset.page),
-        fx: (p.x - b.left) / b.width,
-        fy: (p.y - b.top) / b.height,
-        w: b.width,
-        h: b.height,
-      };
-    }, pointer);
+  const pointAt = () => pointUnder(page, pointer);
   const before = await pointAt();
   await page.mouse.move(pointer.x, pointer.y);
   await page.keyboard.down('Control');
@@ -320,4 +323,41 @@ test('CA5/T-20: at 400 %, no canvas over 4,096 px a side or 16.7 MP, never more 
   expect(worst.maxPages).toBeLessThanOrEqual(10);
   expect(worst.maxSide).toBeLessThanOrEqual(4096);
   expect(worst.maxArea).toBeLessThanOrEqual(16_777_216);
+});
+
+test('CA4: a pinch, on a touchpad or a touchscreen, zooms the view and keeps the point under the fingers where it was', async ({
+  page,
+  tmp,
+  browserName,
+}) => {
+  // Pellizco sintético por CDP: solo Chromium. En Firefox, el del touchpad llega como Ctrl+rueda (arriba).
+  test.skip(browserName !== 'chromium', 'Input.synthesizePinchGesture es de CDP');
+  await page.goto('/?harness');
+  await openPainted(page, fixtureCopy(tmp, 'varias-paginas.pdf'));
+  const session = await page.context().newCDPSession(page);
+  // «mouse»: touchpad (Ctrl+rueda con deltaY = −100·ln(escala)); «touch»: dos dedos en la pantalla.
+  for (const source of ['mouse', 'touch'] as const) {
+    await setZoom(page, '100 %');
+    await expect(zoomButton(page)).toHaveText('100 %');
+    await scrollToPage(page, 3, 100);
+    const box = (await viewer(page).boundingBox())!;
+    const fingers = { x: Math.round(box.x + 300), y: Math.round(box.y + 150) };
+    const before = await pointUnder(page, fingers);
+    await session.send('Input.synthesizePinchGesture', {
+      ...fingers,
+      scaleFactor: 1.5,
+      gestureSourceType: source,
+    });
+    // Sigue a los dedos: al 150 % o más (el táctil sintético suma la holgura del gesto).
+    await expect
+      .poll(async () => (await pointUnder(page, fingers)).w, { message: source })
+      .toBeGreaterThan(before.w * 1.4);
+    await expect(zoomButton(page)).not.toHaveText('100 %');
+    const after = await pointUnder(page, fingers);
+    expect(after.number, source).toBe(before.number);
+    expect(Math.abs(after.fx - before.fx) * after.w, source).toBeLessThanOrEqual(4);
+    expect(Math.abs(after.fy - before.fy) * after.h, source).toBeLessThanOrEqual(4);
+    // El navegador no hizo su propio zum.
+    expect(await page.evaluate(() => visualViewport!.scale), source).toBe(1);
+  }
 });

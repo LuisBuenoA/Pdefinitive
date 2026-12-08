@@ -144,6 +144,7 @@ async function serveOne(): Promise<void> {
 scope.onmessage = (event: MessageEvent<WorkerRequest>) => {
   const p = event.data;
   if (p.type === 'recycle') return spare.give(p.buffer);
+  if (p.type === 'rest') return spare.rest(p.resting);
   if (p.type === 'cancel') {
     const i = queue.findIndex((q) => q.num === p.num);
     if (i >= 0) queue.splice(i, 1);

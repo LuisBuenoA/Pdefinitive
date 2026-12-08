@@ -208,7 +208,9 @@ export type WorkerRequest =
   | { type: 'request'; num: number; op: OperationName; args: Operations[OperationName][0] }
   | { type: 'cancel'; num: number }
   // Píxeles de una página ya pintada, de vuelta al Worker para reutilizarlos (ADR-007).
-  | { type: 'recycle'; buffer: ArrayBuffer };
+  | { type: 'recycle'; buffer: ArrayBuffer }
+  // La vista en reposo o desplazándose otra vez: en reposo, el Worker no guarda búferes (spare.ts).
+  | { type: 'rest'; resting: boolean };
 
 /** Posición en la cola del Worker de la petición que se atiende ahora: la primera sin prioridad baja. */
 export function nextInQueue(queue: readonly { args: unknown }[]): number {

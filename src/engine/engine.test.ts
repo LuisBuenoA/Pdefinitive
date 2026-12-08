@@ -108,6 +108,15 @@ describe('engine client', () => {
     expect(workers[0].received.at(-1)).toEqual({ type: 'recycle', buffer: late });
   });
 
+  test('the view at rest and scrolling again reach the Worker (its spare buffers)', () => {
+    const { engine, workers } = setup();
+    workers[0].respond({ type: 'ready' });
+    engine.rest(true);
+    expect(workers[0].received.at(-1)).toEqual({ type: 'rest', resting: true });
+    engine.rest(false);
+    expect(workers[0].received.at(-1)).toEqual({ type: 'rest', resting: false });
+  });
+
   test('a low-priority render waits until no other request is queued', async () => {
     const { engine, workers } = setup();
     workers[0].respond({ type: 'ready' });

@@ -33,7 +33,9 @@
     MAX_PERCENT,
     MIN_PERCENT,
     anchoredScroll,
+    isPinchWheel,
     percentOf,
+    pinchWheelZoom,
     stepZoom,
     wheelZoom,
     zoomScale,
@@ -116,6 +118,9 @@
   let runStart = 0;
   let lastScroll = 0;
   const visible = $derived(visiblePages(layout, scrollTop, height));
+  // En reposo (REST_MS sin desplazarse, el mismo de la resolución), el Worker suelta sus búferes para
+  // reutilizar; al desplazarse otra vez vuelve a guardarlos (cierre de H1, RNF-03).
+  $effect(() => engine.rest(!scrolling));
   /** La página del centro de la vista: la de «Página n de N» y la miniatura marcada. */
   const current = $derived(layout.tops.length > 0 ? positionAt(layout, scrollTop + height / 2).page : 0);
   /** «Página n de N» solo tras un desplazamiento del usuario, no al colocar la vista al abrir. */
@@ -372,11 +377,20 @@
     onpage?.(current);
   });
 
-  /** Ctrl+rueda (y el pellizco del trackpad en Chromium y Firefox, que llega así): zum bajo el puntero. */
+  /** La tecla Ctrl pulsada de verdad: separa Ctrl+rueda del pellizco del touchpad, que llega con
+   *  `ctrlKey` sin ella. */
+  let ctrlHeld = false;
+  const trackCtrl = (event: KeyboardEvent) => (ctrlHeld = event.ctrlKey);
+  const releaseCtrl = () => (ctrlHeld = false);
+
+  /** Ctrl+rueda y el pellizco del touchpad en Chromium, WebView2 y Firefox, que llega así: zum bajo el
+   *  puntero. El pellizco sigue a los dedos; la rueda, en pasos (zoom.ts). */
   function onWheel(event: WheelEvent) {
     if (!event.ctrlKey && !event.metaKey) return;
     event.preventDefault(); // sin el zum propio del navegador
-    const next = wheelZoom(layout.scale, event.deltaY, event.deltaMode);
+    const next = isPinchWheel(event, ctrlHeld)
+      ? pinchWheelZoom(layout.scale, event.deltaY)
+      : wheelZoom(layout.scale, event.deltaY, event.deltaMode);
     requestZoom(next, event.clientX, event.clientY);
   }
 
@@ -437,6 +451,9 @@
     const stopWatching = watchPixelRatio((ratio) => (dpr = ratio));
     // Sin `passive`: hace falta `preventDefault` para que el navegador no haga su propio zum.
     container.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('keydown', trackCtrl, true);
+    window.addEventListener('keyup', trackCtrl, true);
+    window.addEventListener('blur', releaseCtrl);
     container.addEventListener('gesturestart', onGestureStart);
     container.addEventListener('gesturechange', onGestureChange);
     container.addEventListener('gestureend', (e) => e.preventDefault());
@@ -444,12 +461,16 @@
     document.addEventListener('copy', onCopy);
     return () => {
       destroyed = true;
+      engine.rest(true); // sin vista, el Worker no guarda búferes
       document.removeEventListener('selectionchange', placeCopyPill);
       document.removeEventListener('copy', onCopy);
       stopWatching();
       clearTimeout(restTimer);
       clearTimeout(tileTimer);
       container.removeEventListener('wheel', onWheel);
+      window.removeEventListener('keydown', trackCtrl, true);
+      window.removeEventListener('keyup', trackCtrl, true);
+      window.removeEventListener('blur', releaseCtrl);
     };
   });
 

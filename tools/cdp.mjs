@@ -15,23 +15,48 @@ export const APP_URL = /tauri\.localhost|localhost:1420/;
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// La línea de órdenes solo hace falta en WebView2 y Edge (su --type): la de otros procesos del sistema
+// puede traer caracteres que rompen el JSON.
+const PROCESSES_PS =
+  "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,PrivatePageCount,@{n='CommandLine';e={if ($_.Name -in 'msedgewebview2.exe','msedge.exe') { $_.CommandLine } else { $null }}}";
+
+function powershellJson(command) {
+  const json = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+    encoding: 'utf8',
+    windowsHide: true,
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  // eslint-disable-next-line no-control-regex
+  return JSON.parse(json.replace(/[\u0000-\u001f]/g, ' '));
+}
+
 /** Procesos del sistema (o el árbol de `root`, si se da), con su memoria privada. */
 export function processTree(root) {
-  const json = execFileSync(
-    'powershell.exe',
-    [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      // La línea de órdenes solo hace falta en WebView2 y Edge (su --type): la de otros procesos del sistema
-      // puede traer caracteres que rompen el JSON.
-      "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,PrivatePageCount,@{n='CommandLine';e={if ($_.Name -in 'msedgewebview2.exe','msedge.exe') { $_.CommandLine } else { $null }}} | ConvertTo-Json -Compress",
-    ],
-    { encoding: 'utf8', windowsHide: true, maxBuffer: 32 * 1024 * 1024 },
+  const all = powershellJson(`${PROCESSES_PS} | ConvertTo-Json -Compress`);
+  return root === undefined ? all : subtree(all, root);
+}
+
+/**
+ * El árbol de `root`, como `processTree`, y además la memoria de vídeo dedicada de cada proceso, en
+ * bytes (`Dedicated`): el contador «GPU Process Memory → Dedicated Usage» de Windows, sumado en todos
+ * los adaptadores. Se lee por WMI, cuyos nombres no van traducidos. Todo en una sola llamada a
+ * PowerShell, para no cargar el muestreo de la medida. Sin esos contadores, 0.
+ */
+export function processTreeWithVideo(root) {
+  const { processes, gpu } = powershellJson(
+    `$p = ${PROCESSES_PS}; ` +
+      '$g = Get-CimInstance Win32_PerfRawData_GPUPerformanceCounters_GPUProcessMemory -ErrorAction SilentlyContinue | Select-Object Name,DedicatedUsage; ' +
+      'ConvertTo-Json -Compress -Depth 3 -InputObject @{ processes = @($p); gpu = @($g) }',
   );
-  // eslint-disable-next-line no-control-regex
-  const all = JSON.parse(json.replace(/[\u0000-\u001f]/g, ' '));
-  if (root === undefined) return all;
+  const dedicated = new Map();
+  for (const g of gpu ?? []) {
+    const pid = Number(/^pid_(\d+)_/.exec(g.Name)?.[1]);
+    if (pid) dedicated.set(pid, (dedicated.get(pid) ?? 0) + Number(g.DedicatedUsage));
+  }
+  return subtree(processes, root).map((p) => ({ ...p, Dedicated: dedicated.get(p.ProcessId) ?? 0 }));
+}
+
+function subtree(all, root) {
   const chosen = all.filter((p) => p.ProcessId === root);
   const pending = [root];
   while (pending.length) {

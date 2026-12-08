@@ -70,4 +70,33 @@ describe('spare pixel buffers (ADR-007), limited by bytes', () => {
     spare.give(detached());
     expect(spare.bytes).toBe(0);
   });
+
+  test('at rest it lets go of every buffer, at once, and of those given back while still at rest', () => {
+    const spare = new SpareBuffers();
+    spare.take(PAGE, true);
+    const kept = [new ArrayBuffer(PAGE), new ArrayBuffer(PAGE)];
+    kept.forEach((b) => spare.give(b));
+    expect(spare.bytes).toBe(2 * PAGE);
+    spare.rest(true);
+    expect(spare.bytes).toBe(0);
+    // Separados: su memoria vuelve ya, sin esperar al recolector.
+    expect(kept.map((b) => b.byteLength)).toEqual([0, 0]);
+    const late = new ArrayBuffer(PAGE); // un pintado que acaba en reposo
+    spare.give(late);
+    expect(spare.bytes).toBe(0);
+    expect(late.byteLength).toBe(0);
+    // En reposo, cada pintado tiene su búfer nuevo.
+    expect(spare.take(PAGE, true).byteLength).toBe(PAGE);
+  });
+
+  test('scrolling again keeps up to two pages once more', () => {
+    const spare = new SpareBuffers();
+    spare.take(PAGE, true);
+    spare.rest(true);
+    spare.rest(false);
+    const returned = new ArrayBuffer(PAGE);
+    spare.give(returned);
+    expect(spare.bytes).toBe(PAGE);
+    expect(spare.take(PAGE, true)).toBe(returned);
+  });
 });

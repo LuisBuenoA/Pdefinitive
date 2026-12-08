@@ -31,5 +31,11 @@ dunce = "1"
 # SHA-256 del guardado comprobado (spec 001, D-04). MIT OR Apache-2.0; ya estaba en el árbol de Tauri.
 sha2 = "0.11"
 
+# Activar el pellizco de WebView2 sin su zum por teclado (spec 001, CA4; lib.rs, `enable_pinch`). MIT,
+# y MIT OR Apache-2.0; ya estaban en el árbol de Tauri (wry), en las mismas versiones.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
+
 [profile.release]
 strip = true

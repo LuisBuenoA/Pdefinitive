@@ -192,7 +192,10 @@ async fn write_atomic(request: Request<'_>, state: Shared<'_>) -> Result<(), Wri
     let path = percent_encoding::percent_decode_str(path)
         .decode_utf8()
         .map_err(|e| other(&e.to_string()))?;
-    let sha256 = request.headers().get("x-sha256").and_then(|v| v.to_str().ok());
+    let sha256 = request
+        .headers()
+        .get("x-sha256")
+        .and_then(|v| v.to_str().ok());
     let target = lock(&state).check_write(Path::new(path.as_ref()));
     write_checked(target, data, sha256)
 }
@@ -410,6 +413,28 @@ fn data_dir(app: &AppHandle) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// El pellizco del touchpad en WebView2 (spec 001, CA4, F-02). wry pone `IsPinchZoomEnabled` igual que
+/// `zoomHotkeysEnabled`, que Tauri deja en false: así WebView2 descarta el pellizco del touchpad y la
+/// página no recibe nada. Activado, llega a la página como Ctrl+rueda y el visor hace su zum, sin el de
+/// WebView2 (la interfaz cancela esa rueda). `IsZoomControlEnabled` (zum de WebView2 con Ctrl+rueda
+/// y Ctrl+más/menos) sigue desactivado: `zoomHotkeysEnabled` en macOS y Linux inyectaría un zum de
+/// toda la página.
+#[cfg(windows)]
+fn enable_pinch(window: &tauri::WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings5;
+    use windows_core::Interface;
+    let _ = window.with_webview(|webview| unsafe {
+        let settings = webview
+            .controller()
+            .CoreWebView2()
+            .and_then(|core| core.Settings())
+            .and_then(|settings| settings.cast::<ICoreWebView2Settings5>());
+        if let Ok(settings) = settings {
+            let _ = settings.SetIsPinchZoomEnabled(true);
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -431,6 +456,10 @@ pub fn run() {
                     .map(|file| state.choose_to_open(Path::new(&file)));
             app.manage(Mutex::new(state));
             app.manage(Startup(startup));
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                enable_pinch(&window);
+            }
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -547,10 +576,12 @@ mod tests {
         let not_chosen = folder.join("not chosen.pdf");
 
         // Una ruta que el usuario no eligió: falla sin crear ni tocar el fichero, y sin leer nada.
-        let error = write_checked(state.check_write(&not_chosen), b"new", Some(&hex(b"new"))).unwrap_err();
+        let error =
+            write_checked(state.check_write(&not_chosen), b"new", Some(&hex(b"new"))).unwrap_err();
         assert_eq!(error.code, WriteErrorCode::NotAllowed);
         assert!(!not_chosen.exists());
-        let error = write_checked(state.check_write(&target), b"new", Some(&hex(b"new"))).unwrap_err();
+        let error =
+            write_checked(state.check_write(&target), b"new", Some(&hex(b"new"))).unwrap_err();
         assert_eq!(error.code, WriteErrorCode::NotAllowed);
         assert_eq!(std::fs::read(&target).unwrap(), ORIGINAL);
         let error = read_checked(state.check_read(&target)).unwrap_err();
@@ -597,14 +628,19 @@ mod tests {
         let (folder, target) = setup("hash-header");
         let mut state = AppState::load(folder.join("data"));
         state.choose_to_open(&target).unwrap();
-        let error = write_checked(state.check_write(&target), b"new", Some(&hex(b"other")))
-            .unwrap_err();
+        let error =
+            write_checked(state.check_write(&target), b"new", Some(&hex(b"other"))).unwrap_err();
         assert_eq!(error.code, WriteErrorCode::Integrity, "{error}");
         assert!(serde_json::to_string(&error)
             .unwrap()
             .contains(r#""code":"integrity""#));
         assert_eq!(std::fs::read(&target).unwrap(), ORIGINAL, "destino intacto");
-        let files = || -> Vec<String> { listing(&folder).into_iter().filter(|n| n != "data").collect() };
+        let files = || -> Vec<String> {
+            listing(&folder)
+                .into_iter()
+                .filter(|n| n != "data")
+                .collect()
+        };
         assert_eq!(files(), ["document á.pdf"], "sin temporal");
         // Sin cabecera, o con una que no es un SHA-256: no se escribe nada.
         for bad in [None, Some("abc"), Some(&"zz".repeat(32)[..])] {
@@ -620,10 +656,11 @@ mod tests {
     fn a_temp_file_spoilt_on_disk_is_deleted_and_the_target_left_intact() {
         // D-04 (CA18): el hash era el bueno, pero lo que quedó en el temporal no.
         let (folder, target) = setup("spoilt-temp");
-        let error = write_atomically_with(&target, b"new content", &sha256(b"new content"), |temp| {
-            std::fs::write(temp, b"new c0ntent")
-        })
-        .unwrap_err();
+        let error =
+            write_atomically_with(&target, b"new content", &sha256(b"new content"), |temp| {
+                std::fs::write(temp, b"new c0ntent")
+            })
+            .unwrap_err();
         assert_eq!(error.code, WriteErrorCode::Integrity, "{error}");
         assert_eq!(std::fs::read(&target).unwrap(), ORIGINAL, "destino intacto");
         assert_eq!(listing(&folder), ["document á.pdf"], "sin temporal");
@@ -643,11 +680,12 @@ mod tests {
     fn failure_between_temp_and_rename_leaves_original_intact() {
         let (folder, target) = setup("failure");
         let mut temp_seen = None;
-        let result = write_atomically_with(&target, b"new content", &sha256(b"new content"), |temp| {
-            // El fallo llega con el temporal ya escrito y volcado a disco.
-            temp_seen = Some(std::fs::read(temp).unwrap());
-            Err(std::io::Error::other("fallo simulado antes de renombrar"))
-        });
+        let result =
+            write_atomically_with(&target, b"new content", &sha256(b"new content"), |temp| {
+                // El fallo llega con el temporal ya escrito y volcado a disco.
+                temp_seen = Some(std::fs::read(temp).unwrap());
+                Err(std::io::Error::other("fallo simulado antes de renombrar"))
+            });
         assert_eq!(temp_seen.as_deref(), Some(&b"new content"[..]));
         let error = result.unwrap_err();
         assert_eq!(error.code, WriteErrorCode::Other);

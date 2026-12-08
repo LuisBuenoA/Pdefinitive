@@ -8,7 +8,9 @@ import {
   PX_PER_PT,
   anchoredScroll,
   parsePercent,
+  isPinchWheel,
   percentOf,
+  pinchWheelZoom,
   stepZoom,
   wheelZoom,
   zoomScale,
@@ -94,6 +96,28 @@ describe('zoom model (F-02, T-19)', () => {
     expect(lines.mode === 'percent' && lines.percent).toBeGreaterThan(110);
     expect(wheelZoom(s * 3.9, -1000, 0)).toEqual({ mode: 'percent', percent: 400 });
     expect(wheelZoom(s / 3.9, 1000, 0)).toEqual({ mode: 'percent', percent: 25 });
+  });
+
+  test('touchpad pinch, sent as Ctrl+wheel: told apart from Ctrl+wheel and follows the fingers', () => {
+    // Chromium y Firefox: Ctrl+rueda sin la tecla Ctrl pulsada, en píxeles, con deltaY = −100·ln(escala).
+    const pinch = { ctrlKey: true, deltaMode: 0, deltaX: 0, deltaY: -100 * Math.log(1.05) };
+    expect(isPinchWheel(pinch, false)).toBe(true);
+    expect(isPinchWheel(pinch, true)).toBe(false); // con Ctrl pulsado es la rueda
+    expect(isPinchWheel({ ...pinch, ctrlKey: false }, false)).toBe(false);
+    expect(isPinchWheel({ ...pinch, deltaMode: 1 }, false)).toBe(false);
+    // Una muesca de rueda (100 px) con Ctrl pulsado fuera de la ventana: rueda, no pellizco.
+    expect(isPinchWheel({ ...pinch, deltaY: -100 }, false)).toBe(false);
+    expect(isPinchWheel({ ...pinch, deltaX: 3 }, false)).toBe(false);
+    // Separar los dedos al 105 % amplía un 5 %; los pasos se componen como la escala de los dedos.
+    const s = PX_PER_PT;
+    expect(pinchWheelZoom(s, pinch.deltaY)).toEqual({ mode: 'percent', percent: expect.closeTo(105, 9) });
+    let scale = s;
+    for (let i = 0; i < 10; i++) {
+      const z = pinchWheelZoom(scale, -100 * Math.log(1.1));
+      scale = z.mode === 'percent' ? (z.percent / 100) * PX_PER_PT : scale;
+    }
+    expect((scale / PX_PER_PT) * 100).toBeCloseTo(100 * 1.1 ** 10, 6);
+    expect(pinchWheelZoom(s * 3.99, -5)).toEqual({ mode: 'percent', percent: 400 });
   });
 
   test('a typed percentage: number with or without %, comma or point; out of range is clamped', () => {

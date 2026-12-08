@@ -119,10 +119,17 @@ Se pinta una base de cada página con un tope de resolución y, a zum alto, tese
     | alta-densidad | Intel | 617 / 601 / 683 | 406 / 394 | 176 / 174 · 428 | 1 / 0 / 0 | OK, con 6 MB de margen en el reposo |
     | alta-densidad | NVIDIA | 816 / 834 / 850 | 629 / 582 | 402 / 364 · 600 | 0 / 0 / 0 | FALLO |
 
-  - **Palancas nuestras que quedan** (no medidas; las decide el mantenedor):
-    - el Worker guarda hasta dos páginas de píxeles para reutilizarlas (`spare.ts`), unos 62 MB en alta-densidad, también en reposo. Soltarlas al quedar quieto bajaría el reposo en las dos GPU, pero no los picos;
-    - los picos de la NVIDIA (680–778 MB) solo bajan con menos píxeles de GPU a la vez mientras se desplaza: menos páginas montadas o menos resolución durante el desplazamiento rápido. Es un cambio del pintado, no un ajuste;
-    - medir RNF-03 en la dedicada descontando lo que Windows le carga al proceso por la memoria de vídeo cambia la regla.
+  - **Búferes del Worker en reposo** (decisión del mantenedor): tras REST_MS sin desplazamiento, el mismo reposo de la resolución, el Worker suelta sus búferes para reutilizar (`spare.ts`, `rest`; separados con `transfer(0)`, sin esperar al recolector) y no guarda los que le devuelvan hasta que la vista vuelva a moverse. Medido en alta-densidad (300 páginas por recorrido), antes → después:
+    - renderizador en reposo: Intel 142/138 → 107/107 MB; NVIDIA 134/134 → 112/108 MB;
+    - reposos del árbol: Intel 338/334 → 303/302 MB; NVIDIA 459/429 → 434/455 MB (el proceso de GPU de la NVIDIA varía entre medidas: 265/236 → 263/289);
+    - cuadros de más de 50 ms: Intel 0/6/5 → 2/4/0; NVIDIA 2/0/0 → 0/1/1. Nítido al parar: Intel 3/0/1 → 1/1/1 ms; NVIDIA 1/0/1 → 1/0/1 ms.
+    - En las configuraciones de `test:memoria` (200 páginas) y de CA5, con la misma build sin las dos llamadas de reposo como «antes», el reposo final con la Intel baja en todas: pc 234 → 218, alta-densidad 334 → 301, CA5 pc 281 → 272 y CA5 alta-densidad 393 → 345 MB (margen pedido: ≤ 380). Los picos no cambian.
+  - **Medida sin la memoria de vídeo dedicada: no validada.** `measure-desktop` informa de tres columnas: Private Bytes del árbol, la memoria de vídeo dedicada de esos procesos (WMI, «GPU Process Memory → Dedicated Usage», sumada por pid) y la diferencia; el pico de cada columna se toma muestra a muestra. Las reglas siguen con los Private Bytes (`RNF03_CORRECTED = false`). Condición del mantenedor: en el mismo escenario, la diferencia con la NVIDIA no supera la de la Intel en más de un 10 %.
+    - Se cumple en los reposos de todos los escenarios, en la app vacía (143 frente a 180 MB) y en los picos de pc, alta-densidad y CA5 alta-densidad.
+    - No se cumple en el pico de CA5 en pc (zum 400 %, panel abierto): 667 frente a 540 MB (+24 %); con la build «antes», 614 frente a 542 (+13 %).
+    - Causa, medida con los contadores de Windows en el máximo del proceso de GPU: con la NVIDIA, sus Private Bytes (569) llevan la dedicada (162) y también la compartida (103, memoria de vídeo en la RAM del sistema). Con la Intel, la compartida (199) no cuenta en los Private Bytes (293). Sin las dos, el proceso de GPU ocupa lo mismo en las dos GPU (~300 MB). En reposo, la compartida de la NVIDIA baja a 11 MB.
+    - La regla de crecimiento de la dedicada (+5 % como mucho del primer reposo al final) varía entre medidas iguales: en alta-densidad con la NVIDIA, 0 %, +17 % y −3 %.
+  - Los picos de la NVIDIA (680–778 MB) solo bajan con menos píxeles de GPU a la vez mientras se desplaza: menos páginas montadas o menos resolución durante el desplazamiento rápido. Es un cambio del pintado, no un ajuste.
 - **Límites de WebKit:** ningún canvas pasa de 4.096 px de lado ni de 16.777.216 px de área. Es el límite de Safari en iOS, el más estricto de WebKit, y vale también para la fase móvil.
 - **Contrato del motor:** `render` admite una región (un rectángulo en píxeles de dispositivo) y un giro (0, 90, 180 o 270). Es una ampliación compatible del contrato de ADR-002 y ADR-007.
   - En PDFium, `FPDF_RenderPageBitmap` sobre un mapa de bits del tamaño de la región, con la página desplazada (origen negativo) y su giro. No `FPDF_RenderPageBitmapWithMatrix`: trunca a entero el tamaño de la página en su matriz, y la tesela no coincidía con la página entera.
@@ -420,7 +427,12 @@ D-03 sigue en pie: el gancho no puede llegar al binario que se publique (antes d
   - Ctrl++ y Ctrl+−;
   - Ctrl+rueda, con `preventDefault` para que el navegador no haga su propio zum;
   - pellizco: en el trackpad llega como Ctrl+rueda en Chromium y Firefox, y como eventos `gesture*` en WebKit; en pantalla táctil, con dos punteros.
+  - El pellizco sigue a los dedos. El Ctrl+rueda del touchpad se reconoce porque no lleva la tecla Ctrl pulsada, va en píxeles y trae deltaY pequeños (el criterio de pdf.js), y amplía escala × e^(−deltaY/100). Así lo codifican Chromium y Firefox: deltaY = −100·ln(escala). Con el ratón, Ctrl+rueda sigue en pasos.
+  - En el escritorio de Windows, el pellizco del touchpad no hacía nada (cierre de H1, probado a mano por el mantenedor). wry pone `IsPinchZoomEnabled` igual que `zoomHotkeysEnabled`, que Tauri deja en false, y así WebView2 tira el pellizco del touchpad. Medido por CDP (`Input.synthesizePinchGesture`): la página no recibía ningún evento. El táctil sí llegaba, como punteros.
+    - Corrección: `enable_pinch` (src-tauri) activa solo `IsPinchZoomEnabled`. `IsZoomControlEnabled` sigue desactivado: `zoomHotkeysEnabled` inyectaría en macOS y Linux un zum de toda la página.
+    - Para que el zum de página de WebView2 no amplíe la interfaz, en el escritorio la interfaz cancela Ctrl+rueda fuera del visor y pone `touch-action: pan-x pan-y` en la raíz.
 - Test primero (E2E-web): el tamaño pintado (± 1 px) y el centro conservado. El pellizco, a mano, una vez.
+  - Además, por CDP (`Input.synthesizePinchGesture`, touchpad y táctil): Playwright en Chromium y la comprobación `pellizco` del escritorio. Pellizcar amplía el zum y el punto bajo los dedos se queda en su sitio (± 4 px); el escritorio comprueba también que la interfaz no se amplía (`visualViewport.scale` 1) y que en la barra no pasa nada. En Firefox, Ctrl+rueda.
 
 **T-22 · Girar la vista.** Criterios: CA4, CA10 (giro).
 - Qué: girar con R y Shift+R o desde el menú; cada pestaña conserva su giro.

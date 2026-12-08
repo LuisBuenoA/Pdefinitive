@@ -271,6 +271,14 @@ export class Engine {
     if (pixels.byteLength > 0) this.worker.postMessage({ type: 'recycle', buffer: pixels }, [pixels]);
   }
 
+  /**
+   * La vista en reposo (REST_MS sin desplazarse) o desplazándose otra vez. En reposo, el Worker suelta
+   * los búferes que guarda para reutilizar (spare.ts): no ocupan memoria mientras nada se mueve.
+   */
+  rest(resting: boolean): void {
+    this.worker.postMessage({ type: 'rest', resting });
+  }
+
   createHighlight(id: DocumentId, page: number, rects: Rect[], color: Color): Promise<void> {
     return this.call('createHighlight', { id, page, rects, color });
   }

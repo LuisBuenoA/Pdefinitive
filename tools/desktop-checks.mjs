@@ -130,6 +130,30 @@ const scrollTop = (page) => page.locator('.viewer').evaluate((v) => v.scrollTop)
 const ZOOM_150 = /^150\s?%$/;
 const zoomText = async (page) => (await page.locator('.zoom-button').innerText()).trim();
 
+/** Elige «Ajustar al ancho» en la lista del zum (en español o en inglés, según el sistema). */
+async function fitWidth(page) {
+  await page.locator('.zoom-button').click();
+  const list = page.locator('.zoom-root .list');
+  await list.getByRole('button', { name: /^(Ajustar al ancho|Fit width)$/ }).click();
+  await list.waitFor({ state: 'detached', timeout: 5000 });
+  await page.locator('.viewer').evaluate((v) => new Promise((r) => requestAnimationFrame(() => r(v))));
+}
+
+/** El punto del documento bajo `p` (px de la ventana): su página y sus fracciones en ella. */
+const pointUnder = (page, p) =>
+  page.evaluate((p) => {
+    const el = document.elementsFromPoint(p.x, p.y).find((e) => e.dataset?.page);
+    if (!el) return null;
+    const b = el.getBoundingClientRect();
+    return {
+      number: Number(el.dataset.page),
+      fx: (p.x - b.left) / b.width,
+      fy: (p.y - b.top) / b.height,
+      w: b.width,
+      h: b.height,
+    };
+  }, p);
+
 /** Elige 150 % en la lista del zum (CA12 con el zum, T-27). */
 async function zoomTo150(page) {
   await page.locator('.zoom-button').click();
@@ -289,6 +313,70 @@ async function checks() {
       );
       assert(Math.abs(s.left - Math.round(s.left)) < 0.01, `página en medio píxel: ${s.left}`);
       return { from: here, ...s };
+    });
+
+    await check('pellizco', 'CA4', async () => {
+      // Pellizco sintético por CDP. «mouse» es el del touchpad: WebView2 lo convierte en Ctrl+rueda
+      // solo con su pellizco activo (src-tauri, `enable_pinch`); sin él, la página no recibe nada.
+      // «touch», dos dedos en la pantalla. En el visor amplía el zum siguiendo a los dedos, el punto
+      // bajo ellos se queda en su sitio y la interfaz no se amplía (sin zum de página de WebView2);
+      // fuera del visor, nada cambia.
+      const session = await page.context().newCDPSession(page);
+      const pinch = (at, source) =>
+        session.send('Input.synthesizePinchGesture', {
+          ...at,
+          scaleFactor: 1.5,
+          gestureSourceType: source,
+        });
+      const pageScale = () => page.evaluate(() => window.visualViewport.scale);
+      const result = {};
+      try {
+        for (const source of ['mouse', 'touch']) {
+          await fitWidth(page);
+          const box = await page.locator('.viewer').boundingBox();
+          const fingers = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 3) };
+          const before = await pointUnder(page, fingers);
+          const zoomBefore = await zoomText(page);
+          await pinch(fingers, source);
+          await until(
+            async () => (await pointUnder(page, fingers))?.w > before.w * 1.4,
+            5000,
+            `${source}: el pellizco no amplió el zum (estaba en ${zoomBefore})`,
+          );
+          await sleep(300); // la vista ya quieta
+          const after = await pointUnder(page, fingers);
+          const drift = {
+            x: Math.round((after.fx - before.fx) * after.w * 10) / 10,
+            y: Math.round((after.fy - before.fy) * after.h * 10) / 10,
+          };
+          const scale = await pageScale();
+          assert(after.number === before.number, `${source}: otra página bajo los dedos`);
+          assert(
+            Math.abs(drift.x) <= 4 && Math.abs(drift.y) <= 4,
+            `${source}: deriva ${JSON.stringify(drift)} px`,
+          );
+          assert(scale === 1, `${source}: WebView2 amplió la interfaz (escala ${scale})`);
+          result[source] = { zoom: [zoomBefore, await zoomText(page)], drift };
+        }
+        // Fuera del visor (la barra de arriba): ni zum del visor ni de la interfaz.
+        await fitWidth(page);
+        const bar = await page.locator('header.bar').boundingBox();
+        const onBar = { x: Math.round(bar.x + bar.width * 0.6), y: Math.round(bar.y + bar.height / 2) };
+        const zoomBefore = await zoomText(page);
+        for (const source of ['mouse', 'touch']) await pinch(onBar, source);
+        await sleep(300);
+        const zoomAfter = await zoomText(page);
+        const scale = await pageScale();
+        assert(
+          zoomAfter === zoomBefore && scale === 1,
+          `en la barra: ${zoomBefore} → ${zoomAfter}, escala ${scale}`,
+        );
+        result.bar = { zoom: zoomAfter, page_scale: scale };
+      } finally {
+        await session.detach().catch(() => {});
+        await fitWidth(page);
+      }
+      return result;
     });
 
     await check('d01-lectura', 'CA22', async () => {

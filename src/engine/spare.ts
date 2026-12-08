@@ -6,10 +6,15 @@
  * Guardan como mucho lo que ocupan dos páginas a la escala actual (el tamaño del último pintado a
  * resolución completa, por dos), no un número fijo de búferes: con escala 2, cuatro búferes de una
  * Carta a 150 % son 124 MB.
+ *
+ * En reposo (la vista lleva REST_MS sin desplazarse, como en la política de resolución) no guardan
+ * nada: sueltan los que tienen y los que les devuelvan hasta que la vista vuelva a moverse. Al volver
+ * a pintar, cada página tiene su búfer nuevo (decisión del mantenedor, cierre de H1: RNF-03).
  */
 export class SpareBuffers {
   private buffers: ArrayBuffer[] = [];
   private limit = 0;
+  private resting = false;
 
   /** Bytes guardados ahora. */
   get bytes(): number {
@@ -32,12 +37,27 @@ export class SpareBuffers {
   /** Guarda un búfer devuelto; si no cabe, se van los más antiguos (al recolector). */
   give(buffer: ArrayBuffer): void {
     if (buffer.byteLength === 0) return; // separado: no sirve
+    if (this.resting) return release(buffer);
     this.buffers.push(buffer);
     this.trim();
+  }
+
+  /** La vista en reposo (true) o desplazándose otra vez (false). En reposo, suelta todos. */
+  rest(resting: boolean): void {
+    this.resting = resting;
+    if (resting) this.buffers.splice(0).forEach(release);
   }
 
   private trim(): void {
     let total = this.bytes;
     while (total > this.limit && this.buffers.length > 0) total -= this.buffers.shift()!.byteLength;
   }
+}
+
+/**
+ * Suelta un búfer ya, sin esperar al recolector: separarlo (`transfer(0)`) libera su memoria al
+ * momento. Sin `transfer` (navegadores antiguos), queda para el recolector.
+ */
+function release(buffer: ArrayBuffer): void {
+  (buffer as ArrayBuffer & { transfer?: (length: number) => ArrayBuffer }).transfer?.(0);
 }

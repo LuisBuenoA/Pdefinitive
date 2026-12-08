@@ -124,6 +124,13 @@ for (const { name, s, perf } of rows) {
       `cuadros > 50 ms ${perf.scroll.map((p) => p.frames_over_50ms).join(' / ')} · ` +
       `nítido al parar ${perf.resolution.sharp_after_stop_ms.join(' / ')} ms`,
   );
+  // Private Bytes / vídeo dedicada / Private Bytes sin ella (measure-desktop, `memory`).
+  const c = (m) => m.join(' / ');
+  console.log(
+    `    columnas (Private Bytes / vídeo dedicada / sin ella): picos ${r.columns.peak_pass.map(c).join(' · ')} · ` +
+      `reposo 1 ${c(r.columns.rest1_60s[0])} · reposo final ${c(r.columns.rest_60s[0])} · vídeo dedicada en el ` +
+      `reposo final ${r.video_rest_growth >= 0 ? '+' : ''}${Math.round(r.video_rest_growth * 100)} % sobre el primero`,
+  );
 }
 for (const { name, perf, maxRestMb } of rows) {
   const rest = perf?.rnf03?.rest_60s_mb;

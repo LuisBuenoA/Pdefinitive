@@ -651,6 +651,7 @@
     const onPageHide = () => void flushPosition();
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', onPageHide);
+    const stopPageZoom = platform.kind === 'desktop' ? blockPageZoom() : () => {};
 
     platform.readSettings().then(
       (saved) => {
@@ -704,8 +705,27 @@
       stopTheme();
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', onPageHide);
+      stopPageZoom();
     };
   });
+
+  /**
+   * Escritorio: el pellizco de WebView2 está activo para que llegue al visor como Ctrl+rueda (CA4;
+   * src-tauri, `enable_pinch`), pero su zum de página nunca amplía la interfaz. Fuera del visor,
+   * Ctrl+rueda y el pellizco del touchpad no hacen nada; el táctil no pellizca la interfaz.
+   */
+  function blockPageZoom(): () => void {
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey) event.preventDefault();
+    };
+    window.addEventListener('wheel', onWheel, { passive: false });
+    const root = document.documentElement;
+    root.style.touchAction = 'pan-x pan-y';
+    return () => {
+      window.removeEventListener('wheel', onWheel);
+      root.style.touchAction = '';
+    };
+  }
 </script>
 
 <svelte:window onkeydown={onKeyDown} />
