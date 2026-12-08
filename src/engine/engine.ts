@@ -18,8 +18,10 @@ import {
   type Rect,
   type RenderedPage,
   type Rotation,
+  type SearchMatch,
   type SerializedError,
   type Size,
+  type TextRun,
   type WorkerRequest,
   type WorkerResponse,
 } from './protocol';
@@ -31,6 +33,7 @@ export interface RenderOptions {
   priority?: 'high' | 'low';
   rotation?: Rotation;
   clip?: Clip;
+  invert?: boolean;
 }
 
 /** Lo mínimo que el cliente usa de un Worker (los tests lo sustituyen por uno falso). */
@@ -50,6 +53,8 @@ const realWorker = (): WorkerChannel =>
 interface Pending {
   resolve: (value: unknown) => void;
   reject: (error: EngineError) => void;
+  /** Documento de la petición, si es de uno: el que estaba en curso al caer el Worker (P5). */
+  doc: DocumentId | null;
 }
 
 export class Engine {
@@ -58,8 +63,12 @@ export class Engine {
   private readonly pending = new Map<number, Pending>();
   private nextNum = 1;
   private consecutiveRestarts = 0;
-  /** Aviso a la interfaz: los documentos abiertos se han perdido. */
-  onCrash: ((error: EngineError) => void) | null = null;
+  /**
+   * Aviso a la interfaz: los documentos abiertos se han perdido. `suspects`: el documento de la
+   * petición que se atendía al caer o, si no se sabe, los que tenían peticiones pendientes. Esos no
+   * se reabren solos (spec, F-06: sin bucles de caídas).
+   */
+  onCrash: ((error: EngineError, suspects: ReadonlySet<DocumentId>) => void) | null = null;
 
   constructor(private readonly factory: () => WorkerChannel = realWorker) {
     this.start();
@@ -96,7 +105,7 @@ export class Engine {
           break;
         case 'crashed':
           failStart(new EngineError('engine_crashed', data.error.message));
-          this.handleCrash(data.error);
+          this.handleCrash(data.error, data.num);
           break;
       }
     };
@@ -124,12 +133,16 @@ export class Engine {
     action(pending);
   }
 
-  private handleCrash(error: SerializedError): void {
+  private handleCrash(error: SerializedError, running?: number): void {
     const reason = new EngineError('engine_crashed', error.message);
     this.worker.terminate();
+    const culprit = running === undefined ? null : (this.pending.get(running)?.doc ?? null);
+    const suspects = new Set<DocumentId>();
+    if (culprit !== null) suspects.add(culprit);
+    else for (const p of this.pending.values()) if (p.doc !== null) suspects.add(p.doc);
     for (const p of this.pending.values()) p.reject(reason);
     this.pending.clear();
-    this.onCrash?.(reason);
+    this.onCrash?.(reason, suspects);
     if (++this.consecutiveRestarts <= MAX_RESTARTS) this.start();
   }
 
@@ -148,7 +161,9 @@ export class Engine {
         this.worker.postMessage({ type: 'cancel', num });
         reject(new EngineError('cancelled', 'Petición cancelada.'));
       };
+      const doc = (args as { id?: unknown }).id;
       this.pending.set(num, {
+        doc: typeof doc === 'number' ? doc : null,
         resolve: (value) => {
           signal?.removeEventListener('abort', onAbort);
           resolve(value as Operations[K][1]);
@@ -194,13 +209,43 @@ export class Engine {
     id: DocumentId,
     page: number,
     scale: number,
-    { signal, priority = 'high', rotation = 0, clip }: RenderOptions = {},
+    { signal, priority = 'high', rotation = 0, clip, invert = false }: RenderOptions = {},
   ): Promise<RenderedPage> {
     const args: Operations['render'][0] = { id, page, scale };
     if (priority === 'low') args.priority = 'low';
     if (rotation !== 0) args.rotation = rotation;
     if (clip) args.clip = clip;
+    if (invert) args.invert = true;
     return this.call('render', args, { signal });
+  }
+
+  /** Coincidencias de `query` en las páginas [from, to) (F-04). Abortar `signal` cancela el tramo. */
+  search(
+    id: DocumentId,
+    query: string,
+    from: number,
+    to: number,
+    signal?: AbortSignal,
+  ): Promise<SearchMatch[]> {
+    return this.call('search', { id, query, from, to }, { signal });
+  }
+
+  /** Trozos de texto de una página, en orden de lectura, con su caja (F-05). */
+  textRuns(id: DocumentId, page: number, signal?: AbortSignal): Promise<TextRun[]> {
+    return this.call('textRuns', { id, page }, { signal });
+  }
+
+  /** D-04: comprueba que unos bytes abren como PDF (`not_a_pdf` si no). Se lleva una copia: los bytes
+   *  siguen aquí para guardarlos. */
+  verify(data: Uint8Array): Promise<void> {
+    const copy = data.slice().buffer;
+    return this.call('verify', { data: copy }, { transfer: [copy] });
+  }
+
+  /** Solo para el gancho de pruebas (CA21): el Worker se ocupa `afterMs` con el documento `id` y cae
+   *  por el mismo camino que un fallo de PDFium. */
+  crashForTest(id: DocumentId, afterMs: number): Promise<void> {
+    return this.call('crash', { id, afterMs });
   }
 
   /** Árbol de marcadores del documento. */

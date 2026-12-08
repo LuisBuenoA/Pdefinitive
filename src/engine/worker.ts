@@ -70,9 +70,25 @@ async function execute(c: Core, p: OpRequest): Promise<[unknown, Transferable[]]
         a.page,
         a.scale,
         (bytes) => new Uint8ClampedArray(spare.take(bytes, full)),
-        { rotation: a.rotation, clip: a.clip },
+        { rotation: a.rotation, clip: a.clip, invert: a.invert },
       );
       return [{ width, height, pixels: pixels.buffer }, [pixels.buffer]];
+    }
+    case 'search': {
+      const a = p.args as Operations['search'][0];
+      return [c.search(a.id, a.query, a.from, a.to), []];
+    }
+    case 'textRuns': {
+      const a = p.args as Operations['textRuns'][0];
+      return [c.textRuns(a.id, a.page), []];
+    }
+    case 'verify':
+      return [c.verify(new Uint8Array((p.args as Operations['verify'][0]).data)), []];
+    case 'crash': {
+      // Gancho de pruebas (CA21): ocupa el Worker con ese documento y cae como un fallo de PDFium.
+      const a = p.args as Operations['crash'][0];
+      await new Promise((resolve) => setTimeout(resolve, a.afterMs));
+      throw new WebAssembly.RuntimeError(`caída simulada con el documento ${a.id} (gancho de pruebas)`);
     }
     case 'outline':
       return [c.outline((p.args as Operations['outline'][0]).id), []];
@@ -113,7 +129,7 @@ async function serveOne(): Promise<void> {
     } catch (error) {
       if (error instanceof WebAssembly.RuntimeError) {
         // PDFium abortó: su memoria ya no es fiable. Se avisa y el cliente arranca otro Worker.
-        post({ type: 'crashed', error: { code: 'engine_crashed', message: error.message } });
+        post({ type: 'crashed', error: { code: 'engine_crashed', message: error.message }, num: p.num });
         scope.close();
         return;
       }

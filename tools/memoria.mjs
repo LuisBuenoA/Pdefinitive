@@ -4,7 +4,9 @@
 //   - pc: la pantalla del PC, donde Windows abra la ventana; el PDF de 1.005 páginas entero;
 //   - alta-densidad: WebView2 a escala 2 y 1.440 × 900 px CSS (2.880 × 1.800 de dispositivo, aunque
 //     no quepa en la pantalla); 300 páginas en cada recorrido. Representa Windows con pantallas 4K o
-//     al 200 %, no el Mac (WKWebView), que aquí no se puede medir.
+//     al 200 %, no el Mac (WKWebView), que aquí no se puede medir. Con las páginas invertidas y la
+//     búsqueda «que» (resaltados en casi todas): el modo noche y la búsqueda no pueden subir su
+//     reposo por encima de 370 MB (decisión del mantenedor, 2026-12-08).
 // Cada una con plazo (y su salida entera en .arnes/memoria-<nombre>.log). Todo, en 10 min como mucho.
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -15,7 +17,13 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_SECONDS = 600;
 const CONFIGS = [
   { name: 'pc', seconds: 390, args: [] },
-  { name: 'alta-densidad', seconds: 270, args: ['--scale', '2', '--window', '2880x1800', '--pages', '300'] },
+  // Con el modo noche y una búsqueda con resaltados en casi todas las páginas (tramo 3).
+  {
+    name: 'alta-densidad',
+    seconds: 270,
+    args: ['--scale', '2', '--window', '2880x1800', '--pages', '300', '--night-search', 'que'],
+    maxRestMb: 370,
+  },
 ];
 
 if (process.platform !== 'win32') throw new Error('test:memoria solo funciona en Windows (WebView2)');
@@ -49,7 +57,7 @@ for (const config of CONFIGS) {
   const perf = existsSync(join(ROOT, json))
     ? JSON.parse(readFileSync(join(ROOT, json), 'utf8')).performance
     : null;
-  rows.push({ name: config.name, s, perf: perf?.rnf03 ? perf : null });
+  rows.push({ name: config.name, s, perf: perf?.rnf03 ? perf : null, maxRestMb: config.maxRestMb });
 }
 
 // Una tabla para el reporte: memoria en MB; cuadros de más de 50 ms y tiempo hasta verse nítido al
@@ -74,6 +82,13 @@ for (const { name, s, perf } of rows) {
       `cuadros > 50 ms ${perf.scroll.map((p) => p.frames_over_50ms).join(' / ')} · ` +
       `nítido al parar ${perf.resolution.sharp_after_stop_ms.join(' / ')} ms`,
   );
+}
+for (const { name, perf, maxRestMb } of rows) {
+  const rest = perf?.rnf03?.rest_60s_mb;
+  if (maxRestMb && rest > maxRestMb) {
+    console.error(`FALLO: ${name}, reposo final a 60 s de ${rest} MB (máximo ${maxRestMb})`);
+    failed = true;
+  }
 }
 if (total > MAX_SECONDS) {
   console.error(`FALLO: test:memoria tardó ${total} s (máximo ${MAX_SECONDS})`);

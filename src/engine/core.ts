@@ -9,6 +9,7 @@ import {
   rotatedSize,
   ROTATIONS,
   type Annotation,
+  type Area,
   type Clip,
   type Color,
   type Destination,
@@ -20,8 +21,11 @@ import {
   type Place,
   type Rect,
   type Rotation,
+  type SearchMatch,
   type Size,
+  type TextRun,
 } from './protocol';
+import { findAll, foldPage, foldQuery } from './text';
 
 // Constantes de la API pública de PDFium (fpdfview.h, fpdf_annot.h, fpdf_save.h).
 // Al pintar: anotaciones sí, y ninguno de FPDF_RENDER_NO_SMOOTHTEXT, _NO_SMOOTHIMAGE ni
@@ -46,6 +50,12 @@ const PDFACTION_EMBEDDEDGOTO = 5;
 const MAX_OUTLINE_ITEMS = 20_000;
 const MAX_OUTLINE_DEPTH = 64;
 const MAX_LINKS_PER_PAGE = 5_000;
+const MAX_RECTS_PER_MATCH = 64;
+const MAX_TEXT_RUNS_PER_PAGE = 20_000;
+/** Guion de fin de línea que PDFium une a la palabra (text.ts): al copiar, vuelve a ser un guion. */
+// eslint-disable-next-line no-control-regex -- PDFium marca así el guion unido (U+0002 o U+FFFE)
+const JOINED_HYPHEN = /[\ufffe\u0002]/g;
+const utf16 = new TextDecoder('utf-16le');
 /** Lado máximo de la página entera de la que sale una tesela: no se reserva, pero PDFium cuenta en
  *  enteros. */
 const MAX_VIRTUAL_SIDE = 1 << 20;
@@ -87,6 +97,8 @@ export interface RgbaBitmap {
 interface OpenEntry {
   doc: number;
   data: number; // memoria del WASM con el fichero: PDFium la lee mientras el documento vive
+  size: number;
+  password: string; // la búsqueda abre el documento aparte (search)
 }
 
 function openError(code: number): EngineError {
@@ -118,6 +130,9 @@ function insideBitmap(r: Clip, size: Size): boolean {
 
 export class Core {
   private readonly docs = new Map<DocumentId, OpenEntry>();
+  /** Texto normalizado de cada página ya buscada, por documento (tasks.md, «Búsqueda sin acentos»):
+   *  solo el texto, unos 3 MB para 1.000 páginas; se libera al cerrar el documento. */
+  private readonly texts = new Map<DocumentId, Map<number, string>>();
   private nextId = 1;
 
   constructor(private readonly m: WrappedPdfiumModule) {
@@ -146,7 +161,10 @@ export class Core {
   }
 
   private withPage<T>(id: DocumentId, page: number, fn: (pagePtr: number) => T): T {
-    const { doc } = this.entry(id);
+    return this.withDocPage(this.entry(id).doc, page, fn);
+  }
+
+  private withDocPage<T>(doc: number, page: number, fn: (pagePtr: number) => T): T {
     const total = this.m.FPDF_GetPageCount(doc);
     if (!Number.isInteger(page) || page < 0 || page >= total) {
       throw new EngineError('page', `Página ${page} fuera de rango (0–${total - 1}).`);
@@ -177,7 +195,7 @@ export class Core {
       throw new EngineError('format', 'El documento no tiene páginas.');
     }
     const id = this.nextId++;
-    this.docs.set(id, { doc, data });
+    this.docs.set(id, { doc, data, size: bytes.length, password });
     return { id, pageCount };
   }
 
@@ -229,7 +247,7 @@ export class Core {
     page: number,
     scale: number,
     allocate: (bytes: number) => Uint8ClampedArray<ArrayBuffer> = (bytes) => new Uint8ClampedArray(bytes),
-    { rotation = 0, clip }: { rotation?: Rotation; clip?: Clip } = {},
+    { rotation = 0, clip, invert = false }: { rotation?: Rotation; clip?: Clip; invert?: boolean } = {},
   ): RgbaBitmap {
     if (!(scale > 0) || !Number.isFinite(scale)) {
       throw new EngineError('operation', `Escala no válida: ${scale}.`);
@@ -286,6 +304,12 @@ export class Core {
             const start = buffer + (y + my) * stride + mx * 4;
             pixels.set(heap.subarray(start, start + row), y * row);
           }
+        }
+        if (invert) {
+          // Modo noche (F-08): RGB invertido, alfa intacto. En little endian (WASM y los navegadores),
+          // R es el byte bajo de cada palabra RGBA.
+          const words = new Uint32Array(pixels.buffer, pixels.byteOffset, width * height);
+          for (let i = 0; i < words.length; i++) words[i] ^= 0x00ffffff;
         }
         return { width, height, pixels };
       } finally {
@@ -390,12 +414,6 @@ export class Core {
       try {
         new Int32Array(this.heap().buffer, ptr, 1)[0] = 0;
         const list: PageLink[] = [];
-        /** Punto del espacio de usuario en la página mostrada, en fracciones. */
-        const toPage = (x: number, y: number): [number, number] => {
-          this.m.FPDF_PageToDevice(pagePtr, 0, 0, LOCATE_UNITS, LOCATE_UNITS, 0, x, y, ptr + 24, ptr + 28);
-          const [dx, dy] = new Int32Array(this.heap().buffer, ptr + 24, 2);
-          return [dx / LOCATE_UNITS, dy / LOCATE_UNITS];
-        };
         let seen = 0;
         while (seen++ < MAX_LINKS_PER_PAGE && this.m.FPDFLink_Enumerate(pagePtr, ptr, ptr + 4)) {
           const link = new Int32Array(this.heap().buffer, ptr + 4, 1)[0];
@@ -409,16 +427,7 @@ export class Core {
             right: Math.max(left, right),
             top: Math.max(top, bottom),
           };
-          const [x0, y0] = toPage(rect.left, rect.top);
-          const [x1, y1] = toPage(rect.right, rect.bottom);
-          const clamp = (v: number) => Math.min(1, Math.max(0, v));
-          const area = {
-            left: clamp(Math.min(x0, x1)),
-            top: clamp(Math.min(y0, y1)),
-            right: clamp(Math.max(x0, x1)),
-            bottom: clamp(Math.max(y0, y1)),
-          };
-          list.push({ rect, area, target });
+          list.push({ rect, area: this.areaOf(pagePtr, ptr + 24, rect), target });
         }
         return list;
       } finally {
@@ -531,6 +540,198 @@ export class Core {
     }
   }
 
+  /** Abre la capa de texto de PDFium de una página cargada. */
+  private withTextPage<T>(pagePtr: number, fn: (textPage: number) => T): T {
+    const textPage = this.m.FPDFText_LoadPage(pagePtr);
+    if (!textPage) throw new EngineError('page', 'PDFium no pudo leer el texto de la página.');
+    try {
+      return fn(textPage);
+    } finally {
+      this.m.FPDFText_ClosePage(textPage);
+    }
+  }
+
+  /** Texto de PDFium de una página: una unidad UTF-16 por carácter, con los saltos de línea y espacios
+   *  que genera PDFium. */
+  private rawText(textPage: number): string {
+    const count = this.m.FPDFText_CountChars(textPage);
+    if (count <= 0) return '';
+    const ptr = this.alloc((count + 1) * 2);
+    try {
+      const written = this.m.FPDFText_GetText(textPage, 0, count, ptr) - 1; // sin el NUL final
+      if (written === count) return utf16.decode(this.heap().subarray(ptr, ptr + count * 2));
+      // Caracteres fuera del plano básico: uno a uno, para que cada posición siga siendo un carácter.
+      let text = '';
+      for (let i = 0; i < count; i++) {
+        const u = this.m.FPDFText_GetUnicode(textPage, i);
+        text += u > 0 && u <= 0xffff ? String.fromCharCode(u) : '�';
+      }
+      return text;
+    } finally {
+      this.free(ptr);
+    }
+  }
+
+  /** Lleva un rectángulo del espacio de usuario a la página mostrada (con su /Rotate y su caja), en
+   *  fracciones desde arriba a la izquierda. `scratch`: 8 bytes de memoria del motor. */
+  private areaOf(pagePtr: number, scratch: number, r: Rect): Area {
+    const point = (x: number, y: number): [number, number] => {
+      this.m.FPDF_PageToDevice(pagePtr, 0, 0, LOCATE_UNITS, LOCATE_UNITS, 0, x, y, scratch, scratch + 4);
+      const [dx, dy] = new Int32Array(this.heap().buffer, scratch, 2);
+      return [dx / LOCATE_UNITS, dy / LOCATE_UNITS];
+    };
+    const [x0, y0] = point(r.left, r.top);
+    const [x1, y1] = point(r.right, r.bottom);
+    const clamp = (v: number) => Math.min(1, Math.max(0, v));
+    return {
+      left: clamp(Math.min(x0, x1)),
+      top: clamp(Math.min(y0, y1)),
+      right: clamp(Math.max(x0, x1)),
+      bottom: clamp(Math.max(y0, y1)),
+    };
+  }
+
+  /** Cajas, en la página mostrada, de los caracteres de PDFium [start, start + count). `scratch`: 40
+   *  bytes (cuatro double y los dos enteros de `areaOf`). */
+  private rangeAreas(
+    pagePtr: number,
+    textPage: number,
+    scratch: number,
+    start: number,
+    count: number,
+  ): Area[] {
+    const n = Math.min(MAX_RECTS_PER_MATCH, this.m.FPDFText_CountRects(textPage, start, count));
+    const areas: Area[] = [];
+    for (let k = 0; k < n; k++) {
+      if (!this.m.FPDFText_GetRect(textPage, k, scratch, scratch + 8, scratch + 16, scratch + 24)) continue;
+      const [left, top, right, bottom] = new Float64Array(this.heap().buffer, scratch, 4);
+      areas.push(this.areaOf(pagePtr, scratch + 32, { left, top, right, bottom }));
+    }
+    return areas;
+  }
+
+  /**
+   * Coincidencias de `query` en las páginas [from, to), sin mayúsculas ni acentos y con la ñ propia
+   * (text.ts). El texto normalizado de cada página se extrae la primera vez y queda en caché; una
+   * página sin coincidencias ya en caché ni se carga.
+   */
+  search(id: DocumentId, query: string, from: number, to: number): SearchMatch[] {
+    const entry = this.entry(id);
+    const total = this.m.FPDF_GetPageCount(entry.doc);
+    const q = foldQuery(query);
+    const matches: SearchMatch[] = [];
+    if (q.length === 0) return matches;
+    let cache = this.texts.get(id);
+    if (!cache) this.texts.set(id, (cache = new Map()));
+    const pages: number[] = [];
+    for (let page = Math.max(0, from); page < Math.min(total, to); page++) {
+      const cached = cache.get(page);
+      if (cached === undefined || findAll(cached, q).length > 0) pages.push(page);
+    }
+    if (pages.length === 0) return matches;
+    // Sobre el mismo fichero, abierto aparte y cerrado al acabar el tramo: lo que PDFium lee de cada
+    // página (diccionarios, flujos, fuentes) se queda en su documento hasta cerrarlo. Leído en el de
+    // la vista, quedaría repartido por la memoria del motor, que no se devuelve, y el siguiente mapa
+    // de bits grande ya no cabría: en alta densidad, 33 MB más para siempre (tasks.md).
+    const doc = this.m.FPDF_LoadMemDocument(entry.data, entry.size, entry.password);
+    if (!doc) throw new EngineError('operation', 'PDFium no pudo abrir el documento para buscar.');
+    const scratch = this.alloc(40);
+    try {
+      for (const page of pages) {
+        this.withDocPage(doc, page, (pagePtr) =>
+          this.withTextPage(pagePtr, (textPage) => {
+            // La tabla de posiciones solo se guarda mientras dura la página.
+            const { text, map } = foldPage(this.rawText(textPage), true);
+            cache.set(page, text);
+            for (const at of findAll(text, q)) {
+              const start = map![at];
+              const end = map![at + q.length - 1];
+              const areas = this.rangeAreas(pagePtr, textPage, scratch, start, end - start + 1);
+              if (areas.length > 0) matches.push({ page, areas });
+            }
+          }),
+        );
+      }
+    } finally {
+      this.free(scratch);
+      this.m.FPDF_CloseDocument(doc);
+    }
+    return matches;
+  }
+
+  /** Trozos de texto de una página en orden de lectura, con su caja en la página mostrada, para la
+   *  capa de selección (F-05). */
+  textRuns(id: DocumentId, page: number): TextRun[] {
+    return this.withPage(id, page, (pagePtr) =>
+      this.withTextPage(pagePtr, (textPage) => {
+        const count = this.m.FPDFText_CountChars(textPage);
+        const runs: TextRun[] = [];
+        if (count <= 0) return runs;
+        const scratch = this.alloc(40);
+        try {
+          const n = Math.min(MAX_TEXT_RUNS_PER_PAGE, this.m.FPDFText_CountRects(textPage, 0, count));
+          let previous: Area | null = null;
+          for (let k = 0; k < n; k++) {
+            if (!this.m.FPDFText_GetRect(textPage, k, scratch, scratch + 8, scratch + 16, scratch + 24))
+              continue;
+            const [left, top, right, bottom] = new Float64Array(this.heap().buffer, scratch, 4);
+            const text = this.boundedText(textPage, left, top, right, bottom)
+              .replace(JOINED_HYPHEN, '-')
+              .replace(/[\r\n]+/g, ' ')
+              .trimEnd();
+            if (text.trim() === '') continue;
+            const area = this.areaOf(pagePtr, scratch + 32, { left, top, right, bottom });
+            // Línea nueva: su centro vertical se aparta del del trozo anterior más de media altura.
+            const middle = (a: Area) => (a.top + a.bottom) / 2;
+            const half = (a: Area) => (a.bottom - a.top) / 2;
+            const newline =
+              previous === null ||
+              Math.abs(middle(area) - middle(previous)) > Math.min(half(area), half(previous));
+            runs.push({ text, area, newline });
+            previous = area;
+          }
+        } finally {
+          this.free(scratch);
+        }
+        return runs;
+      }),
+    );
+  }
+
+  private boundedText(textPage: number, left: number, top: number, right: number, bottom: number): string {
+    const chars = this.m.FPDFText_GetBoundedText(textPage, left, top, right, bottom, 0, 0);
+    if (chars <= 0) return '';
+    const ptr = this.alloc((chars + 1) * 2);
+    try {
+      const written = this.m.FPDFText_GetBoundedText(textPage, left, top, right, bottom, ptr, chars + 1);
+      return utf16.decode(this.heap().subarray(ptr, ptr + Math.max(0, Math.min(written, chars)) * 2));
+    } finally {
+      this.free(ptr);
+    }
+  }
+
+  /** D-04: comprueba que unos bytes abren como PDF y los cierra sin dejar ningún documento. Uno
+   *  cifrado cuenta como PDF (sin la contraseña no se abre, pero su estructura sí se leyó). */
+  verify(bytes: Uint8Array): void {
+    const notPdf = (why: string) => new EngineError('not_a_pdf', `Los bytes no abren como PDF: ${why}.`);
+    if (bytes.length === 0) throw notPdf('vacío');
+    const data = this.alloc(bytes.length);
+    try {
+      this.heap().set(bytes, data);
+      const doc = this.m.FPDF_LoadMemDocument(data, bytes.length, '');
+      if (!doc) {
+        const code = this.m.FPDF_GetLastError();
+        if (code === 4) return; // necesita contraseña: es un PDF
+        throw notPdf(`error ${code}`);
+      }
+      const pages = this.m.FPDF_GetPageCount(doc);
+      this.m.FPDF_CloseDocument(doc);
+      if (pages <= 0) throw notPdf('sin páginas');
+    } finally {
+      this.free(data);
+    }
+  }
+
   /** Serializa el documento. Incremental: los bytes originales quedan intactos al principio y los
    *  cambios se añaden detrás (constitución §3: conserva las firmas digitales). */
   save(id: DocumentId, incremental: boolean): Uint8Array<ArrayBuffer> {
@@ -557,6 +758,7 @@ export class Core {
     const entry = this.docs.get(id);
     if (!entry) return;
     this.docs.delete(id);
+    this.texts.delete(id);
     this.m.FPDF_CloseDocument(entry.doc);
     this.free(entry.data);
   }

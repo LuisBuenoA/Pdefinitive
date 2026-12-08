@@ -11,7 +11,15 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { parseRecents, parseSettings, type RecentFile } from './appdata';
-import { ReadError, WriteError, notYetImplemented, type OpenedFile, type Platform } from './platform';
+import {
+  ReadError,
+  WriteError,
+  checkedSave,
+  notYetImplemented,
+  type OpenedFile,
+  type Platform,
+  type VerifyPdf,
+} from './platform';
 import { externalUrl } from './external';
 
 /** `FileInfo` de Rust: un fichero elegido, sin sus bytes. */
@@ -52,7 +60,7 @@ async function load(info: FileInfo): Promise<OpenedFile> {
   };
 }
 
-export function createTauriPlatform(): Platform {
+export function createTauriPlatform({ verify }: { verify: VerifyPdf }): Platform {
   return {
     kind: 'desktop',
     ...notYetImplemented,
@@ -116,10 +124,14 @@ export function createTauriPlatform(): Platform {
       });
     },
     async saveAs(data, suggestedName) {
+      // D-04: antes del diálogo, para que unos bytes ilegibles no lleguen a Rust.
+      const sha256 = await checkedSave(data, verify);
       const path = await call<string | null>('save_dialog', { suggestedName });
       if (!path) return false;
       try {
-        await invoke('write_atomic', data, { headers: { 'x-path': encodeURIComponent(path) } });
+        await invoke('write_atomic', data, {
+          headers: { 'x-path': encodeURIComponent(path), 'x-sha256': sha256 },
+        });
       } catch (error) {
         throw WriteError.from(error); // solo lectura, bloqueado, no permitida… (src-tauri/src/lib.rs)
       }

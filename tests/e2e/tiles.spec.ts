@@ -1,6 +1,6 @@
-// CA4 (spec 001, cambio del 2026-12-07): por encima del tope de la base, como mucho 300 ms después de
-// parar, la zona visible coincide píxel a píxel con el render directo del motor a esa escala, con las
-// teselas sin costuras. En Chromium, a 300 % y 400 %, con devicePixelRatio 1,5 y 2.
+// CA4 (spec 001, cambios del 2026-12-07 y del 2026-12-08): por encima del tope de la base, como mucho
+// 300 ms después de parar, la zona visible está cubierta de teselas nítidas. En Chromium, a 300 % y
+// 400 %, con devicePixelRatio 1,5 y 2.
 //
 // - Cada tesela: su lienzo mide su mapa de bits, cae en píxel de dispositivo entero y su contenido es
 //   el del motor para esa región, píxel a píxel.

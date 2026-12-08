@@ -22,8 +22,9 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   invertPages: false,
 });
 
-/** Zum guardado con la posición. Los modos llegan con el tramo 2 (F-02); hasta entonces, «ancho». */
-export type Zoom = { mode: 'width' } | { mode: 'page' } | { mode: 'percent'; percent: number };
+/** Zum guardado con la posición (F-02). `capped`: el ajuste al ancho con que se abre, que no pasa del
+ *  150 %; elegido en la lista, el ajuste al ancho llena el ancho hasta el 400 %. */
+export type Zoom = { mode: 'width'; capped?: true } | { mode: 'page' } | { mode: 'percent'; percent: number };
 
 export interface Position {
   /** Página (desde 0) que ocupa el borde superior de la vista. */
@@ -126,7 +127,8 @@ const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Num
 
 function parseZoom(v: unknown): Zoom | null {
   if (!isObject(v)) return null;
-  if (v.mode === 'width' || v.mode === 'page') return { mode: v.mode };
+  if (v.mode === 'width') return v.capped === true ? { mode: 'width', capped: true } : { mode: 'width' };
+  if (v.mode === 'page') return { mode: 'page' };
   if (v.mode === 'percent' && isFiniteNumber(v.percent) && v.percent > 0) {
     return { mode: 'percent', percent: v.percent };
   }

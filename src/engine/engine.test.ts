@@ -171,6 +171,58 @@ describe('engine client', () => {
     expect(await another).toEqual([]);
   });
 
+  test('on a crash it names the document whose request was running; without that, those with pending requests (P5)', async () => {
+    const { engine, workers } = setup();
+    const suspects: number[][] = [];
+    engine.onCrash = (_, docs) => suspects.push([...docs].sort());
+    workers[0].respond({ type: 'ready' });
+    void engine.pageSizes(1).catch(() => {});
+    void engine.render(2, 0, 1).catch(() => {});
+    void engine.textRuns(3, 0).catch(() => {});
+    await tick();
+    const running = workers[0].requests().find((q) => q.op === 'render')!;
+    workers[0].respond({
+      type: 'crashed',
+      error: { code: 'engine_crashed', message: 'abort' },
+      num: running.num,
+    });
+    expect(suspects).toEqual([[2]]);
+
+    // Sin saber cuál se atendía (el Worker murió sin avisar): todos los que tenían algo pendiente.
+    workers[1].respond({ type: 'ready' });
+    void engine.pageSizes(4).catch(() => {});
+    void engine.search(5, 'x', 0, 25).catch(() => {});
+    await tick();
+    workers[1].onerror?.({ message: 'muerto', preventDefault() {} } as ErrorEvent);
+    expect(suspects[1]).toEqual([4, 5]);
+  });
+
+  test('search, text runs, verify, invert and the test crash reach the Worker as such; aborting a search cancels it', async () => {
+    const { engine, workers } = setup();
+    workers[0].respond({ type: 'ready' });
+    const controller = new AbortController();
+    const searching = engine.search(1, 'año', 25, 50, controller.signal);
+    void engine.textRuns(1, 3);
+    const bytes = new Uint8Array([37, 80, 68, 70]);
+    void engine.verify(bytes);
+    void engine.render(1, 0, 2, { invert: true });
+    void engine.crashForTest(1, 300);
+    await tick();
+    const requests = workers[0].requests();
+    expect(requests.map((q) => [q.op, q.op === 'verify' ? null : q.args])).toEqual([
+      ['search', { id: 1, query: 'año', from: 25, to: 50 }],
+      ['textRuns', { id: 1, page: 3 }],
+      ['verify', null],
+      ['render', { id: 1, page: 0, scale: 2, invert: true }],
+      ['crash', { id: 1, afterMs: 300 }],
+    ]);
+    // verify se lleva una copia: los bytes siguen aquí para guardarlos.
+    expect(bytes.byteLength).toBe(4);
+    controller.abort();
+    expect(await codeOf(searching)).toBe('cancelled');
+    expect(workers[0].received).toContainEqual({ type: 'cancel', num: requests[0].num });
+  });
+
   test('stops restarting if the Worker never becomes ready', async () => {
     const { engine, workers } = setup();
     for (let i = 0; i < 10 && i < workers.length; i++) {

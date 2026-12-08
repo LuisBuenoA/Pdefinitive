@@ -4,12 +4,16 @@
 // otra vez al final si la pasada no termina bien (plazo agotado o interrumpida), lista los tests sin
 // terminar: los empezados sin final, con su worker y cuánto llevaban, y cuántos no llegaron a
 // empezar. Lo escribe en la salida y en .arnes/playwright-pendientes.txt.
-import { mkdirSync, writeFileSync } from 'node:fs';
+// En cuanto todos los tests tienen su resultado final, lo escribe en .arnes/playwright-resultado.json:
+// si Playwright no sale después (un navegador que no se cierra), la suite lo toma de ahí, lista los
+// procesos que quedan y mata el árbol (tools/suite.mjs).
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = join(ROOT, '.arnes', 'playwright-pendientes.txt');
+export const RESULT_FILE = join(ROOT, '.arnes', 'playwright-resultado.json');
 const SNAPSHOT_BEFORE_MS = 5000; // antes del globalTimeout
 
 const clock = () => new Date().toISOString().slice(11, 19);
@@ -18,12 +22,14 @@ const say = (text) => console.log(`[cuelgues] ${clock()} ${text}`);
 export default class HangReporter {
   running = new Map(); // test → { start, worker }
   begun = new Set();
+  finished = new Map(); // test → resultado final: 'expected', 'unexpected', 'flaky' o 'skipped'
   total = 0;
   timer = null;
   snapshot = null;
 
   onBegin(config, suite) {
     this.total = suite.allTests().length;
+    rmSync(RESULT_FILE, { force: true });
     const limit = config.globalTimeout;
     say(`inicio: ${this.total} tests, ${config.workers} workers, globalTimeout ${limit / 1000} s`);
     if (limit > SNAPSHOT_BEFORE_MS) {
@@ -43,6 +49,27 @@ export default class HangReporter {
   onTestEnd(test, result) {
     // Un test interrumpido no ha terminado: sigue en la lista.
     if (result.status !== 'interrupted') this.running.delete(test);
+    // Final: pasó, se saltó o ya no le quedan reintentos.
+    const final =
+      result.status !== 'interrupted' &&
+      (result.status === 'passed' || result.status === 'skipped' || result.retry >= test.retries);
+    if (!final) return;
+    this.finished.set(test, test.outcome());
+    if (this.finished.size === this.total) this.writeResult('todos los tests terminados');
+  }
+
+  /** Recuento de resultados finales y estado de la pasada, en RESULT_FILE. */
+  writeResult(when) {
+    const counts = { expected: 0, unexpected: 0, flaky: 0, skipped: 0 };
+    for (const outcome of this.finished.values()) counts[outcome] = (counts[outcome] ?? 0) + 1;
+    const status = counts.unexpected > 0 ? 'failed' : 'passed';
+    const summary = { at: new Date().toISOString(), when, total: this.total, ...counts, status };
+    say(
+      `${when}: ${counts.expected} bien, ${counts.unexpected} mal, ${counts.flaky} inestables, ` +
+        `${counts.skipped} saltados (${status})`,
+    );
+    mkdirSync(dirname(RESULT_FILE), { recursive: true });
+    writeFileSync(RESULT_FILE, JSON.stringify(summary));
   }
 
   onEnd(result) {

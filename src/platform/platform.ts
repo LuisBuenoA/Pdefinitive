@@ -92,12 +92,17 @@ export class ReadError extends Error {
 }
 
 /** Por qué no se pudo guardar. El texto lo pone la interfaz (i18n) a partir del código. */
-export type WriteErrorCode = 'read_only' | 'locked' | 'permission_denied' | 'not_allowed' | 'other';
+// D-04: `not_a_pdf`, los bytes no abren en el motor (no llegan a escribirse); `integrity`, lo que quedó
+// en el temporal no tiene el SHA-256 de lo que se mandó (Rust no sustituye el destino).
+export type WriteErrorCode =
+  'read_only' | 'locked' | 'permission_denied' | 'not_allowed' | 'not_a_pdf' | 'integrity' | 'other';
 const WRITE_ERROR_CODES: readonly string[] = [
   'read_only',
   'locked',
   'permission_denied',
   'not_allowed',
+  'not_a_pdf',
+  'integrity',
   'other',
 ];
 
@@ -138,3 +143,23 @@ export const notYetImplemented = {
     throw new NotImplemented('F-13');
   },
 } satisfies Partial<Platform>;
+
+/** Comprueba con el motor que unos bytes abren como PDF (operación `verify`). */
+export type VerifyPdf = (data: Uint8Array) => Promise<void>;
+
+/**
+ * Antes de guardar (D-04): el motor comprueba que los bytes abren y se calcula su SHA-256, que Rust
+ * compara con lo que queda en disco antes de sustituir el destino. Unos bytes que no abren dan
+ * `not_a_pdf` sin escribir nada.
+ */
+export async function checkedSave(data: Uint8Array, verify: VerifyPdf): Promise<string> {
+  try {
+    await verify(data);
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new WriteError(code === 'not_a_pdf' ? 'not_a_pdf' : 'other', detail);
+  }
+  const digest = await crypto.subtle.digest('SHA-256', data.slice());
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}

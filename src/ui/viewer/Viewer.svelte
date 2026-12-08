@@ -7,9 +7,11 @@
     type LinkTarget,
     type Place as EnginePlace,
     type Rotation,
+    type SearchMatch,
     type Size,
   } from '../../engine/engine';
   import { t } from '../i18n/i18n.svelte';
+  import { matchesByPage, type PageMatch } from '../search/search';
   import {
     REST_MS,
     SUSTAINED_SCROLL_MS,
@@ -24,7 +26,8 @@
   } from './layout';
   import Page from './Page.svelte';
   import { currentPixelRatio, watchPixelRatio } from './pixelRatio';
-  import { rotatePoint } from './rotation';
+  import { rotateArea, rotatePoint } from './rotation';
+  import { joinPieces, sliceOf, type Piece } from './selection';
   import { TILE_DELAY_MS, needsTiles, planTiles, type Tile } from './tiles';
   import {
     MAX_PERCENT,
@@ -48,6 +51,9 @@
     rotation = 0,
     initial = null,
     autofocus = false,
+    invert = false,
+    matches = [],
+    currentMatch = -1,
     onpainted,
     onposition,
     onzoom,
@@ -66,6 +72,11 @@
     initial?: Place | null;
     /** Lleva el foco al área de lectura al montarse (al abrir un documento o cambiar de pestaña). */
     autofocus?: boolean;
+    /** Modo noche (F-08): las páginas con los colores invertidos. */
+    invert?: boolean;
+    /** Coincidencias de la búsqueda de la pestaña (F-04) y la actual. */
+    matches?: SearchMatch[];
+    currentMatch?: number;
     onpainted?: (index: number) => void;
     /** La posición cambió al desplazarse (como mucho una vez por fotograma). */
     onposition?: (place: Place) => void;
@@ -122,6 +133,8 @@
     settled ? planTiles(layout, settled, { margin: settled.margin }) : new Map<number, Tile[]>(),
   );
   const NO_TILES: Tile[] = [];
+  const NO_MATCHES: PageMatch[] = [];
+  const byPage = $derived(matchesByPage(matches, currentMatch));
 
   function scheduleTiles() {
     clearTimeout(tileTimer);
@@ -176,6 +189,109 @@
     container?.focus({ preventScroll: true });
   }
 
+  /** Lleva a la vista una coincidencia de la búsqueda (F-04): si no se ve entera, queda en el centro. */
+  export function showMatch(match: SearchMatch) {
+    const page = match.page;
+    if (page < 0 || page >= layout.tops.length || match.areas.length === 0) return;
+    const boxes = match.areas.map((a) => rotateArea(a, rotation));
+    const fx0 = Math.min(...boxes.map((b) => b.left));
+    const fx1 = Math.max(...boxes.map((b) => b.right));
+    const fy0 = Math.min(...boxes.map((b) => b.top));
+    const fy1 = Math.max(...boxes.map((b) => b.bottom));
+    const top = layout.tops[page] + fy0 * layout.heights[page];
+    const bottom = layout.tops[page] + fy1 * layout.heights[page];
+    const left = layout.lefts[page] + fx0 * layout.widths[page];
+    const right = layout.lefts[page] + fx1 * layout.widths[page];
+    const view = currentScroll();
+    const margin = 24;
+    let y = view.top;
+    let x = view.left;
+    if (top < view.top + margin || bottom > view.top + height - margin) y = (top + bottom) / 2 - height / 2;
+    if (left < view.left + margin || right > view.left + width - margin) x = (left + right) / 2 - width / 2;
+    if (x === view.left && y === view.top) return;
+    const clampTo = (v: number, max: number) => Math.round(Math.min(Math.max(0, max), Math.max(0, v)));
+    scrollToPx({
+      left: clampTo(x, layout.totalWidth - width),
+      top: clampTo(y, layout.totalHeight - height),
+    });
+  }
+
+  /** Desplazamiento de la vista, contando uno pedido que aún no se aplicó. */
+  function currentScroll(): { left: number; top: number } {
+    if (pendingPx) return pendingPx;
+    if (pending) return { left: container.scrollLeft, top: scrollTopFor(layout, pending) };
+    return { left: container.scrollLeft, top: container.scrollTop };
+  }
+
+  // --- Selección y copia (F-05) ---
+
+  let frame: HTMLDivElement;
+  /** La pastilla «Copiar», sobre la selección (spec, «Aspecto»), en px CSS desde la esquina del área. */
+  let copyPill = $state<{ left: number; top: number } | null>(null);
+
+  /** La selección de la capa de texto de este documento, o `null` si no hay. */
+  function selectionRange(): Range | null {
+    const selection = document.getSelection();
+    if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+    const range = selection.getRangeAt(0);
+    return container?.contains(range.commonAncestorContainer) ? range : null;
+  }
+
+  /** El texto seleccionado, en orden de lectura y con sus saltos de línea (selection.ts). */
+  function selectedText(range: Range): string {
+    const pieces: Piece[] = [];
+    for (const span of container.querySelectorAll<HTMLSpanElement>('[data-text-layer] > span')) {
+      const node = span.firstChild;
+      if (!node || !range.intersectsNode(node)) continue;
+      pieces.push({
+        page: Number(span.dataset.runPage),
+        newline: span.dataset.newline !== undefined,
+        text: sliceOf(node.textContent ?? '', {
+          start: range.startContainer === node ? range.startOffset : null,
+          end: range.endContainer === node ? range.endOffset : null,
+        }),
+      });
+    }
+    return joinPieces(pieces);
+  }
+
+  function placeCopyPill() {
+    const range = selectionRange();
+    if (!range || selectedText(range) === '') {
+      copyPill = null;
+      return;
+    }
+    const bounds = range.getBoundingClientRect();
+    const first = range.getClientRects()[0] ?? bounds;
+    const area = frame.getBoundingClientRect();
+    const left = Math.min(area.width - 48, Math.max(48, bounds.left + bounds.width / 2 - area.left));
+    // Encima de la primera línea; si no cabe, debajo de la última.
+    const above = first.top - area.top - 40;
+    const top = above >= 4 ? above : Math.min(area.height - 40, bounds.bottom - area.top + 8);
+    copyPill = { left, top };
+  }
+
+  /** Ctrl+C (el copiar nativo): el texto lo arma `selectedText`, igual en los tres navegadores. */
+  function onCopy(event: ClipboardEvent) {
+    const range = selectionRange();
+    if (!range || !event.clipboardData) return;
+    event.clipboardData.setData('text/plain', selectedText(range));
+    event.preventDefault();
+  }
+
+  /** «Copiar» en la pastilla. */
+  async function copySelection() {
+    const range = selectionRange();
+    if (!range) return;
+    const text = selectedText(range);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Sin la API del portapapeles (permiso denegado): el copiar nativo, que pasa por `onCopy`.
+      document.execCommand('copy');
+    }
+  }
+
   /** Lleva la vista a `place` tras `tick`, cuando el DOM ya tiene el alto de la maquetación actual:
    *  antes, el navegador recortaría el desplazamiento al alto anterior. Con `fx`, además, deja esa
    *  fracción del ancho de la página en el borde izquierdo si la página no cabe a lo ancho. */
@@ -218,7 +334,9 @@
   }
 
   const sameZoom = (a: Zoom, b: Zoom) =>
-    a.mode === b.mode && (a.mode !== 'percent' || (b.mode === 'percent' && a.percent === b.percent));
+    a.mode === b.mode &&
+    (a.mode !== 'percent' || (b.mode === 'percent' && a.percent === b.percent)) &&
+    (a.mode !== 'width' || (b.mode === 'width' && !!a.capped === !!b.capped));
 
   // La posición inicial se aplica cuando se conoce el ancho, que decide el alto de cada página. Si
   // luego cambia la maquetación:
@@ -322,8 +440,12 @@
     container.addEventListener('gesturestart', onGestureStart);
     container.addEventListener('gesturechange', onGestureChange);
     container.addEventListener('gestureend', (e) => e.preventDefault());
+    document.addEventListener('selectionchange', placeCopyPill);
+    document.addEventListener('copy', onCopy);
     return () => {
       destroyed = true;
+      document.removeEventListener('selectionchange', placeCopyPill);
+      document.removeEventListener('copy', onCopy);
       stopWatching();
       clearTimeout(restTimer);
       clearTimeout(tileTimer);
@@ -357,6 +479,7 @@
         if (settled?.margin) settled = { ...settled, margin: false };
       }, REST_MS);
       scheduleTiles();
+      if (copyPill) placeCopyPill(); // la pastilla sigue a la selección
       if (pending || pendingPx || !started) return; // la vista va a otra posición: esta no cuenta
       if (moved) showPill = true;
       anchor = positionAt(layout, scrollTop);
@@ -383,7 +506,7 @@
   }
 </script>
 
-<div class="frame">
+<div class="frame" bind:this={frame}>
   <!-- Región desplazable: necesita foco para desplazarse con el teclado (F-17). -->
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div
@@ -419,12 +542,45 @@
           tileScale={layout.scale * layout.dpr}
           tiles={plan.get(index) ?? NO_TILES}
           dpr={layout.dpr}
+          {invert}
+          matches={byPage.get(index) ?? NO_MATCHES}
           {onpainted}
           onlink={followLink}
         />
       {/each}
     </div>
   </div>
+  {#if copyPill}
+    <!-- Pastilla «Copiar» (F-05): no se lleva el foco ni quita la selección al pulsarla. -->
+    <button
+      type="button"
+      class="copy-pill"
+      style:left="{copyPill.left}px"
+      style:top="{copyPill.top}px"
+      onmousedown={(e) => e.preventDefault()}
+      onclick={copySelection}
+    >
+      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+        <rect
+          x="5.5"
+          y="5.5"
+          width="8"
+          height="8"
+          rx="1.5"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.3"
+        />
+        <path
+          d="M10.5 3.5v-.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.3"
+        />
+      </svg>
+      <span>{t('copy.button')}</span>
+    </button>
+  {/if}
   <!-- Anillo de foco del área de lectura: cuatro barras encima, fuera del área desplazable. -->
   <div class="ring" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
   {#if showPill && scrolling}
@@ -502,5 +658,23 @@
     color: #fff;
     pointer-events: none;
     white-space: nowrap;
+  }
+  /* Pastilla «Copiar» (spec, «Aspecto»): oscura, con icono, sobre la selección. */
+  .copy-pill {
+    position: absolute;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.3rem 0.75rem;
+    border: 0;
+    border-radius: 999px;
+    background: rgb(20 20 20 / 88%);
+    color: #fff;
+    transform: translateX(-50%);
+    white-space: nowrap;
+  }
+  .copy-pill:hover {
+    background: rgb(0 0 0 / 92%);
   }
 </style>

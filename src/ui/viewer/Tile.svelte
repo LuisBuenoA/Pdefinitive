@@ -10,6 +10,7 @@
     scale,
     rotation,
     dpr,
+    invert = false,
   }: {
     engine: Engine;
     id: DocumentId;
@@ -20,6 +21,8 @@
     scale: number;
     rotation: Rotation;
     dpr: number;
+    /** Modo noche (F-08): la página la monta de nuevo si cambia. */
+    invert?: boolean;
   } = $props();
 
   let canvasEl: HTMLCanvasElement | undefined;
@@ -39,6 +42,7 @@
         priority: tile.visible ? 'high' : 'low',
         rotation,
         clip: { x, y, width, height },
+        invert,
       })
       .then(
         (rendered) => {

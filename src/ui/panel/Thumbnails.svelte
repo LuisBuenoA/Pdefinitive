@@ -9,6 +9,7 @@
     id,
     sizes,
     rotation,
+    invert = false,
     current,
     onselect,
   }: {
@@ -16,6 +17,7 @@
     id: DocumentId;
     sizes: Size[];
     rotation: Rotation;
+    invert?: boolean;
     /** Página actual del área de lectura (desde 0): su miniatura va marcada. */
     current: number;
     onselect: (index: number) => void;
@@ -55,6 +57,7 @@
         {index}
         size={sizes[index]}
         {rotation}
+        {invert}
         top={layout.tops[index]}
         width={layout.widths[index]}
         height={layout.heights[index]}

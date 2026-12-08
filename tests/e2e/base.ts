@@ -9,7 +9,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { test as base, expect, type Page } from '@playwright/test';
+import { test as base, expect, type Locator, type Page } from '@playwright/test';
 import type { Engine } from '../../src/engine/engine';
 import { linkRect } from '../../tools/generate-fixtures.mjs';
 
@@ -191,9 +191,28 @@ export interface HarnessWindow {
   __harness: {
     engine: Engine;
     docId: () => number | null;
-    tabs: () => { docId: number; name: string; key: string }[];
+    tabs: () => {
+      docId: number;
+      name: string;
+      key: string;
+      status: 'open' | 'reopening' | 'failed';
+      page: number;
+      zoom: unknown;
+      rotation: number;
+    }[];
     savedPosition: () => Promise<{ page: number; offset: number; zoom: unknown } | null>;
+    search: () => { query: string; count: number; current: number; done: boolean } | null;
+    killWorker: (docId: number, afterMs?: number) => Promise<void>;
   };
+}
+
+/** El campo de búsqueda de la barra y su contador «n de m». */
+export function searchBox(page: Page) {
+  return page.getByRole('searchbox', { name: 'Buscar en el documento' });
+}
+
+export function searchCount(page: Page) {
+  return page.getByRole('search').getByRole('status');
 }
 
 export function pdfPage(page: Page, number: number) {
@@ -281,4 +300,43 @@ export function recordFigure(browser: string, key: string, value: unknown): void
   mkdirSync(OUT_DIR, { recursive: true });
   const line = { date: new Date().toISOString(), browser, key, value };
   appendFileSync(join(OUT_DIR, 'h0-figures.jsonl'), JSON.stringify(line) + '\n');
+}
+
+/** Guarda lo que llega al portapapeles: el texto del evento `copy` (después del de la app) y lo que
+ *  se pasa a `writeText`. */
+export async function watchClipboard(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __copied: string | null; __written: string | null };
+    w.__copied = null;
+    w.__written = null;
+    window.addEventListener('copy', (e) => (w.__copied = e.clipboardData?.getData('text/plain') ?? null));
+    const clipboard = navigator.clipboard;
+    if (!clipboard) return;
+    const original = clipboard.writeText.bind(clipboard);
+    clipboard.writeText = (text: string) => {
+      w.__written = text;
+      return original(text).catch(() => {}); // sin permiso (Firefox, WebKit): basta con saber qué se pidió
+    };
+  });
+}
+
+export const copied = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __copied: string | null }).__copied);
+export const written = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __written: string | null }).__written);
+
+/** Un trozo de la capa de texto de la página `number` que contiene `text`. */
+export function textRun(page: Page, number: number, text: string): Locator {
+  return page.locator(`[data-text-layer="${number}"] > span`).filter({ hasText: text });
+}
+
+/** Arrastra el ratón desde el principio de `from` hasta el final de `to`. */
+export async function dragAcross(page: Page, from: Locator, to: Locator): Promise<void> {
+  const a = (await from.boundingBox())!;
+  const b = (await to.boundingBox())!;
+  await page.mouse.move(a.x + 1, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move((a.x + b.x + b.width) / 2, (a.y + b.y + b.height) / 2, { steps: 5 });
+  await page.mouse.move(b.x + b.width - 1, b.y + b.height / 2, { steps: 5 });
+  await page.mouse.up();
 }

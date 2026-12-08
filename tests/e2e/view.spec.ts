@@ -110,6 +110,33 @@ test('CA4: fit width, fit page, 100 %, typed, Ctrl++/Ctrl+− and Ctrl+wheel: ex
   expect(await page.evaluate(() => devicePixelRatio)).toBe(dpr);
 });
 
+test.describe('wide window', () => {
+  test.use({ viewport: { width: 1900, height: 800 } });
+
+  test('CA4: on opening, fit width stops at 150 %; chosen from the list, it fills the width (up to 400 %)', async ({
+    page,
+    tmp,
+  }) => {
+    await page.goto('/?harness');
+    await openPainted(page, fixtureCopy(tmp, 'enlaces.pdf')); // cuatro A4 verticales
+    const sizes = await sizesOf(page);
+    const dpr = await page.evaluate(() => devicePixelRatio);
+    const pageWidth = async () => (await pdfPage(page, 1).boundingBox())!.width;
+    await expect(zoomButton(page)).toHaveText('Ancho');
+    // Al abrir: 150 %, aunque la ventana dé para más.
+    const capped = expectedBox(sizes[0], (150 * PX_PER_PT) / 100, dpr).width;
+    expect(Math.abs((await pageWidth()) - capped)).toBeLessThanOrEqual(1);
+
+    await setZoom(page, 'Ajustar al ancho');
+    await expect(zoomButton(page)).toHaveText('Ancho');
+    const s = await viewState(page);
+    const scale = zoomScale({ mode: 'width' }, sizes, { width: s.clientWidth, height: s.clientHeight });
+    expect((scale / PX_PER_PT) * 100, 'el ancho de esta ventana pasa del 150 %').toBeGreaterThan(200);
+    const filled = expectedBox(sizes[0], scale, dpr).width;
+    await expect.poll(async () => Math.abs((await pageWidth()) - filled)).toBeLessThanOrEqual(1);
+  });
+});
+
 test('CA4: Ctrl+wheel keeps the point under the pointer where it was', async ({ page, tmp }) => {
   await page.goto('/?harness');
   await openPainted(page, fixtureCopy(tmp, 'varias-paginas.pdf'));

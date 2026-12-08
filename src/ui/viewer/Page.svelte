@@ -8,13 +8,16 @@
     type PageLink,
     type RenderedPage,
     type Rotation,
+    type TextRun,
   } from '../../engine/engine';
   import { externalUrl } from '../../platform/external';
   import { t } from '../i18n/i18n.svelte';
   import type { Resolution } from './layout';
   import { rotateArea } from './rotation';
+  import TextLayer from './TextLayer.svelte';
   import TileView from './Tile.svelte';
   import type { Tile } from './tiles';
+  import type { PageMatch } from '../search/search';
 
   let {
     engine,
@@ -32,6 +35,8 @@
     tileScale = 0,
     tiles = [],
     dpr = 1,
+    invert = false,
+    matches = [],
     onpainted,
     onlink,
   }: {
@@ -57,6 +62,9 @@
     tileScale?: number;
     tiles?: Tile[];
     dpr?: number;
+    /** Modo noche (F-08): la página con los colores invertidos. */
+    invert?: boolean;
+    matches?: PageMatch[];
     onpainted?: (index: number) => void;
     onlink?: (target: LinkTarget) => void;
   } = $props();
@@ -67,6 +75,9 @@
   let held = $state<Resolution>('none');
   let heldScale = 0;
   let heldRotation: Rotation = 0;
+  let heldInvert = false;
+  /** El lienzo ya tiene la página invertida (los tests de CA13 esperan a esto para leer un píxel). */
+  let shownInverted = $state(false);
 
   function draw(canvas: HTMLCanvasElement, page: RenderedPage) {
     // El lienzo mide lo que el mapa de bits: con la caja de layout.ts, CSS × devicePixelRatio, y el
@@ -98,6 +109,7 @@
     const want = resolution;
     const target = want === 'full' ? scale : lowScale;
     const turn = rotation;
+    const inverted = invert;
     const has = untrack(() => held);
     if (want === 'none') {
       // En reposo, lo que no se ve suelta sus píxeles.
@@ -111,26 +123,31 @@
     // sin nada hasta que haga falta verla. Con teselas sí se pinta: es la base que queda bajo ellas en
     // reposo, y nunca se ve en blanco una tesela que falte.
     if (want === 'low' && has !== 'full' && !tiled) return;
-    if (has === want && heldScale === target && heldRotation === turn) return;
+    if (has === want && heldScale === target && heldRotation === turn && heldInvert === inverted) return;
     const controller = new AbortController();
     // Con teselas, la base ampliada solo cubre lo que aún no tiene tesela: va después de ellas.
     const priority = want === 'full' && !untrack(() => tiled) ? 'high' : 'low';
-    engine.render(id, index, target, { signal: controller.signal, priority, rotation: turn }).then(
-      (rendered) => {
-        // Llegó tarde (página desmontada o pintado cancelado): los píxeles vuelven al Worker.
-        if (controller.signal.aborted) return engine.recycle(rendered.pixels);
-        draw(canvas, rendered);
-        heldScale = target;
-        heldRotation = turn;
-        held = want;
-        status = 'painted';
-        if (want === 'full') onpainted?.(index);
-      },
-      (error: unknown) => {
-        if (controller.signal.aborted || (error instanceof EngineError && error.code === 'cancelled')) return;
-        status = 'error';
-      },
-    );
+    engine
+      .render(id, index, target, { signal: controller.signal, priority, rotation: turn, invert: inverted })
+      .then(
+        (rendered) => {
+          // Llegó tarde (página desmontada o pintado cancelado): los píxeles vuelven al Worker.
+          if (controller.signal.aborted) return engine.recycle(rendered.pixels);
+          draw(canvas, rendered);
+          heldScale = target;
+          heldRotation = turn;
+          heldInvert = inverted;
+          shownInverted = inverted;
+          held = want;
+          status = 'painted';
+          if (want === 'full') onpainted?.(index);
+        },
+        (error: unknown) => {
+          if (controller.signal.aborted || (error instanceof EngineError && error.code === 'cancelled'))
+            return;
+          status = 'error';
+        },
+      );
     return () => controller.abort();
   });
 
@@ -158,6 +175,23 @@
     return () => controller.abort();
   });
 
+  // Texto de la página (F-05), cuando ya está pintada: no retrasa el pintado de la primera.
+  let runs = $state.raw<TextRun[]>([]);
+  const wantsText = $derived(status === 'painted');
+  $effect(() => {
+    if (!wantsText) return;
+    const controller = new AbortController();
+    engine.textRuns(id, index, controller.signal).then(
+      (list) => {
+        if (!controller.signal.aborted) runs = list;
+      },
+      () => {
+        // Sin texto legible, la página se ve igual y no se selecciona.
+      },
+    );
+    return () => controller.abort();
+  });
+
   function usable(link: PageLink): boolean {
     if (link.target.kind === 'internal') return true;
     return link.target.kind === 'uri' && externalUrl(link.target.uri) !== null;
@@ -175,6 +209,8 @@
   data-state={status}
   data-resolution={held}
   data-tile-scale={tiled ? tileScale : undefined}
+  data-inverted={held !== 'none' && shownInverted ? '' : undefined}
+  class:inverted={invert}
   style:top="{top}px"
   style:left="{left}px"
   style:width="{width}px"
@@ -184,9 +220,27 @@
 >
   <canvas bind:this={canvasEl} class="base" aria-hidden="true"></canvas>
   {#if tiled}
-    {#each tiles as tile (`${tileScale}:${rotation}:${tile.key}`)}
-      <TileView {engine} {id} {index} {tile} scale={tileScale} {rotation} {dpr} />
+    {#each tiles as tile (`${tileScale}:${rotation}:${invert}:${tile.key}`)}
+      <TileView {engine} {id} {index} {tile} scale={tileScale} {rotation} {dpr} {invert} />
     {/each}
+  {/if}
+  <!-- Resaltados de la búsqueda: capas de un solo color, translúcidas, sin pintar sobre el lienzo. -->
+  {#each matches as match, m (m)}
+    {#each match.areas as area, a (a)}
+      {@const box = rotateArea(area, rotation)}
+      <div
+        class="match"
+        class:current={match.current}
+        data-match={match.current ? 'current' : ''}
+        style:left="{box.left * 100}%"
+        style:top="{box.top * 100}%"
+        style:width="{(box.right - box.left) * 100}%"
+        style:height="{(box.bottom - box.top) * 100}%"
+      ></div>
+    {/each}
+  {/each}
+  {#if runs.length > 0}
+    <TextLayer {runs} {index} {width} {height} {rotation} />
   {/if}
   {#each links as link, k (k)}
     {@const box = rotateArea(link.area, rotation)}
@@ -233,6 +287,10 @@
     inset: 0;
     background: #fff;
   }
+  /* Invertida (F-08), el fondo que se ve mientras llega el mapa de bits es negro, no blanco. */
+  .page.inverted::after {
+    background: #000;
+  }
   .base {
     position: relative;
     z-index: 1;
@@ -240,10 +298,23 @@
     width: 100%;
     height: 100%;
   }
-  /* Zona pulsable de un enlace: transparente, encima de la página y de las teselas. */
-  .link {
+  /* Resaltado de la búsqueda (spec, «Aspecto»): naranja la actual y amarillo las demás, translúcidos
+     para que el texto siga a la vista. Cada uno es una capa de un solo color (como el borde y el fondo
+     de la página): pintarlos en la capa del texto obligaría a teselas del tamaño de la página. */
+  .match {
     position: absolute;
     z-index: 3;
+    background: color-mix(in srgb, var(--search-match) 55%, transparent);
+    pointer-events: none;
+    will-change: transform;
+  }
+  .match.current {
+    background: color-mix(in srgb, var(--search-current) 65%, transparent);
+  }
+  /* Zona pulsable de un enlace: transparente, encima de la página, las teselas y el texto. */
+  .link {
+    position: absolute;
+    z-index: 5;
     margin: 0;
     padding: 0;
     border: 0;

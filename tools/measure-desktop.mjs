@@ -2,7 +2,8 @@
 //   node tools/measure-desktop.mjs [--mode release|dev] [--phase all|performance|write|empty]
 //                                  [--pdf RUTA] [--dump] [--output .arnes/h0-desktop-<mode>.json]
 //                                  [--exe RUTA] [--sharpest] [--scale N] [--window ANCHOxALTO]
-//                                  [--pages N] [--zoom N] [--panel] [--ca5]
+//                                  [--pages N] [--zoom N] [--panel] [--night-search TEXTO] [--ca5]
+//                                  [--low-power-gpu]
 // release: src-tauri/target/release/pdefinitive.exe (antes: `pnpm tauri build --no-bundle`), u otro
 // ejecutable con --exe.
 // dev: `pnpm tauri dev` con el PDF como argumento de la app (solo la fase de rendimiento).
@@ -22,7 +23,8 @@
 //   página que no se ve o si, desplazándose a velocidad normal, se ve una página sin ella. Sin corpus/
 //   (y sin --pdf) la fase se salta, como los tests del corpus.
 //   Con --dump, además, qué asignadores de Chromium retienen la memoria.
-//   Con --zoom N, a ese zum; con --panel, con el panel de miniaturas abierto. Con --ca5 (CA5, medida
+//   Con --zoom N, a ese zum; con --panel, con el panel de miniaturas abierto; con --night-search TEXTO,
+//   con las páginas invertidas (modo noche, I) y esa búsqueda hecha (Ctrl+F), con sus resaltados. Con --ca5 (CA5, medida
 //   puntual, fuera de la suite y de test:memoria), a 400 %, con el panel abierto y sus miniaturas
 //   recorridas enteras antes de los recorridos del documento: solo cuentan el pico y el reposo final
 //   a 60 s.
@@ -53,8 +55,8 @@ import { dirname, join, resolve } from 'node:path';
 import { chromium } from '@playwright/test';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {
-  APP_URL,
   CdpClient,
+  appPage,
   ROOT,
   launch as launchApp,
   memoryDump as dumpMemory,
@@ -84,7 +86,14 @@ const PEAK_MAX_MB = 700;
 // recorrido (tasks.md, «Suite y medida»).
 const MAX_REST_GROWTH = 0.05;
 const scale = option('--scale');
-const browserArgs = scale ? [`--force-device-scale-factor=${scale}`] : [];
+// --low-power-gpu (diagnóstico, fuera de test:memoria): la WebView2 en la GPU integrada. En un portátil
+// con dos GPU y un monitor externo como pantalla principal, Windows le da la dedicada y su proceso GPU
+// ocupa unos 110 MB más con la app vacía; así se compara con las medidas hechas en la pantalla del
+// portátil (tramo 3).
+const browserArgs = [
+  ...(scale ? [`--force-device-scale-factor=${scale}`] : []),
+  ...(args.includes('--low-power-gpu') ? ['--force_low_power_gpu'] : []),
+];
 // --window ANCHOxALTO: área de cliente de la ventana en píxeles físicos (alta densidad, 2880x1800
 // con --scale 2: 1.440 × 900 px CSS, donde una Carta a 150 % mide 2.448 × 3.168 px).
 const windowSize = option('--window')?.split('x').map(Number);
@@ -98,6 +107,9 @@ const ca5 = args.includes('--ca5');
 // abierto, en Miniaturas.
 const zoomPercent = option('--zoom') ? Number(option('--zoom')) : ca5 ? 400 : null;
 const withPanel = ca5 || args.includes('--panel');
+// --night-search TEXTO: modo noche y búsqueda activos durante los recorridos (tramo 3: no pueden subir
+// el reposo de alta densidad por encima de 370 MB).
+const nightSearch = option('--night-search');
 // Resolución de cada página (tasks.md, «Pintado a zum alto»).
 const SHARP_MAX_MS = 200;
 const NORMAL_SPEED_PX_S = 1200; // desplazamiento a velocidad normal, en px CSS por segundo
@@ -188,11 +200,7 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
   await waitForCdp(mode === 'release' ? 60_000 : 900_000, app.cdpPort);
   const browser = await chromium.connectOverCDP(`http://127.0.0.1:${app.cdpPort}`);
   keepBrowser(browser);
-  const page = browser
-    .contexts()
-    .flatMap((c) => c.pages())
-    .find((p) => APP_URL.test(p.url()));
-  if (!page) throw new Error('no se encontró la página de la app');
+  const page = await appPage(browser);
   await page.locator('[data-page="1"][data-state="painted"]').waitFor({ timeout: 60_000 });
   result.moved_to_scale = await placing;
   Object.assign(
@@ -233,6 +241,22 @@ async function runPerformancePhase(app, result, placing, keepBrowser) {
     await sleep(1500);
   }
   result.panel = withPanel;
+  if (nightSearch) {
+    // Por la interfaz: I con el foco en el área de lectura, y Ctrl+F con el texto.
+    await page.locator('.viewer').focus();
+    await page.keyboard.press('i');
+    await page.locator('[data-page][data-inverted]').first().waitFor({ timeout: 60_000 });
+    await page.keyboard.press('Control+F');
+    await page.keyboard.type(nightSearch);
+    await page.locator('[data-match="current"]').first().waitFor({ timeout: 60_000 });
+    await sleep(3000); // recorre el documento entero (menos de 1 s en el de 1.005 páginas)
+    await page.locator('.viewer').focus();
+    result.night_search = {
+      query: nightSearch,
+      count: (await page.getByRole('search').getByRole('status').textContent())?.trim(),
+      highlights_mounted: await page.locator('[data-match]').count(),
+    };
+  }
 
   // Fluidez: tareas largas del hilo principal y tiempo en las llamadas que mueven píxeles al lienzo
   // (y entre lienzos), sea cual sea el camino de pintado del build que se mide.
@@ -514,11 +538,7 @@ async function emptyPhase() {
   try {
     await waitForCdp(mode === 'release' ? 60_000 : 900_000, app.cdpPort);
     browser = await chromium.connectOverCDP(`http://127.0.0.1:${app.cdpPort}`);
-    const page = browser
-      .contexts()
-      .flatMap((c) => c.pages())
-      .find((p) => APP_URL.test(p.url()));
-    if (!page) throw new Error('no se encontró la página de la app');
+    const page = await appPage(browser);
     await page.locator('.empty button.primary').waitFor({ timeout: 60_000 });
     await placing;
     await sleep(1500); // ya redimensionada y repintada

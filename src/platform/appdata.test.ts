@@ -103,6 +103,16 @@ describe('recent files v1', () => {
     const eleven = Array.from({ length: 11 }, (_, n) => ({ ...list[0], key: `k${n}` }));
     expect(parseRecents({ version: 1, entries: eleven })).toHaveLength(MAX_RECENTS);
   });
+
+  test('parse: the zoom of opening (fit width with its 150 % cap) is told apart from fit width chosen', () => {
+    const zoomOf = (zoom: unknown) =>
+      parseRecents({ version: 1, entries: [{ ...facts(1), openedAt: 1, identity: 'id:ab', pageCount: 3, position: { page: 0, offset: 0, zoom } }] })[0]
+        .position?.zoom; // prettier-ignore
+    expect(zoomOf({ mode: 'width', capped: true })).toEqual({ mode: 'width', capped: true });
+    expect(zoomOf({ mode: 'width' })).toEqual({ mode: 'width' });
+    expect(zoomOf({ mode: 'width', capped: 'yes' })).toEqual({ mode: 'width' });
+    expect(zoomOf({ mode: 'page', capped: true })).toEqual({ mode: 'page' });
+  });
 });
 
 describe('document identity (ADR-004)', () => {

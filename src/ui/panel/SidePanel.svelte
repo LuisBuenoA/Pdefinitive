@@ -13,6 +13,7 @@
     id,
     sizes,
     rotation,
+    invert = false,
     current,
     view = $bindable(),
     onpage,
@@ -22,6 +23,8 @@
     id: DocumentId;
     sizes: Size[];
     rotation: Rotation;
+    /** Modo noche (F-08): las miniaturas, invertidas como las páginas. */
+    invert?: boolean;
     current: number;
     /** Vista del panel: la de la app, no la de cada documento (spec, F-03). */
     view: PanelView;
@@ -43,7 +46,7 @@
     </label>
   </div>
   {#if view === 'thumbnails'}
-    <Thumbnails {engine} {id} {sizes} {rotation} {current} onselect={onpage} />
+    <Thumbnails {engine} {id} {sizes} {rotation} {invert} {current} onselect={onpage} />
   {:else}
     <Outline {engine} {id} onselect={onbookmark} />
   {/if}

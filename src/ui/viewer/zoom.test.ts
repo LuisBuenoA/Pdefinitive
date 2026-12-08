@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { computeLayout, MARGIN } from './layout';
 import {
+  DEFAULT_ZOOM,
   MAX_PERCENT,
   MIN_PERCENT,
   PRESETS,
@@ -31,13 +32,25 @@ describe('zoom model (F-02, T-19)', () => {
     expect(zoomScale({ mode: 'percent', percent: 900 }, [a4], view)).toBeCloseTo(PX_PER_PT * 4, 12);
   });
 
-  test('fit width: the widest page fills the view minus the margins, up to 150 % (as on first open)', () => {
+  test('fit width: the widest page fills the view minus the margins', () => {
     const narrow = { width: 600, height: 700 };
-    expect(zoomScale({ mode: 'width' }, [a4, landscape], narrow)).toBeCloseTo(
-      (600 - 2 * MARGIN) / landscape.width,
-      12,
+    for (const zoom of [{ mode: 'width' } as const, DEFAULT_ZOOM]) {
+      expect(zoomScale(zoom, [a4, landscape], narrow)).toBeCloseTo((600 - 2 * MARGIN) / landscape.width, 12);
+    }
+  });
+
+  test('the 150 % cap of fit width applies only on opening; chosen from the list, it fills up to 400 %', () => {
+    const wide = { width: 2400, height: 1200 };
+    expect(DEFAULT_ZOOM).toEqual({ mode: 'width', capped: true });
+    expect(percentOf(zoomScale(DEFAULT_ZOOM, [a4], wide))).toBeCloseTo(150, 9);
+    expect(percentOf(zoomScale({ mode: 'width' }, [a4], wide))).toBeCloseTo(
+      percentOf((2400 - 2 * MARGIN) / a4.width),
+      9,
     );
-    expect(percentOf(zoomScale({ mode: 'width' }, [a4], { width: 2400, height: 1200 }))).toBeCloseTo(150, 9);
+    expect(percentOf(zoomScale({ mode: 'width' }, [a4], { width: 9000, height: 1200 }))).toBeCloseTo(
+      MAX_PERCENT,
+      9,
+    );
   });
 
   test('fit page: the whole page fits in the view, width and height', () => {

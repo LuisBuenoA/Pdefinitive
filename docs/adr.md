@@ -8,7 +8,7 @@
 | ADR-001 | Stack: Tauri 2 + Svelte 5 + TypeScript, sin sidecar | ACEPTADA |
 | ADR-002 | Motor de PDF: PDFium en WASM (`@embedpdf/pdfium`) en un Worker | ACEPTADA |
 | ADR-003 | Qué se guarda en el PDF y cómo | PROPUESTA |
-| ADR-004 | Datos propios de la aplicación | PROPUESTA |
+| ADR-004 | Datos propios de la aplicación | ACEPTADA |
 | ADR-005 | Licencias admitidas | ACEPTADA |
 | ADR-006 | Unicode-3.0 admitida en las dependencias | ACEPTADA |
 | ADR-007 | Píxeles de una página: `ArrayBuffer` transferido (sustituye un punto de ADR-002) | ACEPTADA |
@@ -58,6 +58,7 @@
 - **Descartado:** guardar las anotaciones en una base de datos aparte. Se perderían al compartir el fichero y no se verían en otros lectores. La fase 2 (apuntes) lee las anotaciones del propio PDF.
 
 ## ADR-004 — Datos propios de la aplicación
+- **Estado:** ACEPTADA.
 - **Decisión:** solo tres cosas, en JSON versionado (`"version": 1`):
   - ajustes (tema, idioma, zum por defecto…);
   - recientes con la posición de cada documento, identificado por el `/ID` del PDF y, si no lo tiene, por ruta, tamaño y fecha;

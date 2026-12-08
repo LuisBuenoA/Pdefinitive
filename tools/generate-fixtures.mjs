@@ -9,6 +9,10 @@
 //   marcador sin destino.
 // - enlaces.pdf: 4 páginas; en la 1, enlaces internos (GoTo y destino con nombre), URI de varios
 //   esquemas, una acción Launch y una JavaScript.
+// - texto.pdf: 3 páginas en Helvetica (WinAnsi) con un texto conocido (TEXT_LINES): una línea para
+//   copiar, «Búsqueda» y «año» en varias formas, una palabra partida con guion y una frase que pasa
+//   de la página 1 a la 2.
+// - sin-texto.pdf: una página con solo formas vectoriales.
 // Importarlo no escribe nada: solo lanzado como script.
 import { createCipheriv, createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -46,12 +50,47 @@ const md5 = (...parts) => {
 const fixedId = (name) => md5(`pdefinitive-fixture:${name}`);
 export const FIXED_IDS = Object.freeze(
   Object.fromEntries(
-    ['contrasena.pdf', 'indice.pdf', 'enlaces.pdf'].map((name) => [name, fixedId(name).toString('hex')]),
+    ['contrasena.pdf', 'indice.pdf', 'enlaces.pdf', 'texto.pdf', 'sin-texto.pdf'].map((name) => [
+      name,
+      fixedId(name).toString('hex'),
+    ]),
   ),
 );
 
+/**
+ * Texto de texto.pdf (CA8, CA9): líneas de cada página, de arriba abajo, con su altura (puntos desde
+ * abajo). La última de la página 1 y la primera de la 2 son una frase partida entre las dos; la 7 y la
+ * 8 de la página 1, una palabra partida con guion a final de línea. Ningún «ano», tampoco al quitar
+ * las tildes ni dentro de otra palabra: «ano» da cero.
+ */
+export const TEXT_LINES = Object.freeze([
+  [
+    [770, 'Texto de prueba de Pdefinitive'],
+    [740, 'Esta es la línea conocida que se selecciona y se copia.'],
+    [716, 'La Búsqueda empieza aquí; otra Búsqueda sigue detrás.'],
+    [692, 'En minúsculas: búsqueda, y luego otra búsqueda más.'],
+    [668, 'En mayúsculas sin tilde: BUSQUEDA.'],
+    [644, 'El año pasado fue un buen año; el AÑO que viene, también.'],
+    [620, 'Una palabra partida con guion a final de línea: la bús-'],
+    [596, 'queda sigue en la línea siguiente.'],
+    [572, 'El pingüino de la Antártida también cuenta.'],
+    [60, 'Esta frase empieza al final de la página uno'],
+  ],
+  [
+    [780, 'y termina al principio de la página dos.'],
+    [740, 'Búsqueda en la página dos.'],
+  ],
+  [[780, 'Página tres: una última búsqueda.']],
+]);
+/** La línea que se selecciona y se copia (CA9). */
+export const KNOWN_LINE = TEXT_LINES[0][1][1];
+/** Apariciones en texto.pdf de cada consulta (CA8), contadas sin mayúsculas ni tildes, con la ñ propia. */
+export const TEXT_COUNTS = Object.freeze({ busqueda: 8, año: 3, ano: 0, pinguino: 1 });
+
 /** Altura (puntos desde abajo) del destino /XYZ del marcador «2.1» de indice.pdf, en la página 7. */
 export const INDEX_XYZ_TOP = 400;
+/** Rectángulo del enlace interno (a la página 12) de la página 1 de indice.pdf. */
+const INDEX_LINK_RECT = [68, 640, 220, 668];
 
 /** Enlaces de la página 1 de enlaces.pdf, en orden: texto y acción (o destino). */
 const LINKS = [
@@ -324,6 +363,30 @@ async function withOutline() {
     color: rgb(0.8, 0.1, 0.1),
   });
   pages[6].drawText('Destino del marcador 2.1', { x: 72, y: INDEX_XYZ_TOP - 30, size: 18, font });
+  // En la página 1, un enlace interno a la página 12 (el recorrido de CA16 lo usa con el índice y las
+  // miniaturas, en el mismo documento).
+  const link = INDEX_LINK_RECT;
+  pages[0].drawText('Ir a la página 12', {
+    x: link[0] + 4,
+    y: link[1] + 9,
+    size: 14,
+    font,
+    color: rgb(0.1, 0.25, 0.75),
+  });
+  pages[0].node.set(
+    PDFName.of('Annots'),
+    pdf.context.obj([
+      pdf.context.register(
+        pdf.context.obj({
+          Type: 'Annot',
+          Subtype: 'Link',
+          Rect: link,
+          Border: [0, 0, 0],
+          A: { S: 'GoTo', D: [ref(12), 'Fit'] },
+        }),
+      ),
+    ]),
+  );
   addOutline(pdf, [
     {
       title: 'Capítulo 1',
@@ -387,6 +450,38 @@ async function withLinks() {
   return pdf.save({ useObjectStreams: false });
 }
 
+/** Documento sin metadatos que cambien entre ejecuciones. */
+async function fixedDocument(title) {
+  const pdf = await PDFDocument.create({ updateMetadata: false });
+  pdf.setTitle(title);
+  pdf.setCreationDate(FIXED_DATE);
+  pdf.setModificationDate(FIXED_DATE);
+  return pdf;
+}
+
+async function withText() {
+  const pdf = await fixedDocument('Pdefinitive: fixture con texto conocido');
+  const font = await pdf.embedFont(StandardFonts.Helvetica); // WinAnsi: tildes, ñ, Ñ y ü
+  for (const lines of TEXT_LINES) {
+    const page = pdf.addPage(A4);
+    lines.forEach(([y, text], k) =>
+      page.drawText(text, { x: 72, y, size: k === 0 && y === 770 ? 20 : 14, font }),
+    );
+  }
+  setId(pdf, 'texto.pdf');
+  return pdf.save({ useObjectStreams: false });
+}
+
+async function withoutText() {
+  const pdf = await fixedDocument('Pdefinitive: fixture sin texto');
+  const page = pdf.addPage(A4);
+  page.drawRectangle({ x: 72, y: 500, width: 300, height: 200, color: rgb(0.85, 0.9, 1), borderWidth: 2 });
+  page.drawCircle({ x: 300, y: 300, size: 80, color: rgb(1, 0.85, 0.6) });
+  page.drawLine({ start: { x: 72, y: 150 }, end: { x: 520, y: 180 }, thickness: 3 });
+  setId(pdf, 'sin-texto.pdf');
+  return pdf.save({ useObjectStreams: false });
+}
+
 /** Bytes de cada fixture, por nombre. No escribe nada. */
 export async function buildFixtures() {
   return {
@@ -395,6 +490,8 @@ export async function buildFixtures() {
     'contrasena.pdf': await passwordProtected(),
     'indice.pdf': await withOutline(),
     'enlaces.pdf': await withLinks(),
+    'texto.pdf': await withText(),
+    'sin-texto.pdf': await withoutText(),
   };
 }
 

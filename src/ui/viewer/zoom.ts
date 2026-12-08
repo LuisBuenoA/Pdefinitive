@@ -14,9 +14,10 @@ export const MIN_PERCENT = 25;
 export const MAX_PERCENT = 400;
 /** La lista del botón de zum (spec, F-02). */
 export const PRESETS: readonly number[] = [50, 75, 100, 125, 150, 200, 300, 400];
-/** Ajustar al ancho no pasa del 150 %, como en H0: con más, un porcentaje. */
+/** Al abrir, ajustar al ancho no pasa del 150 %, como en H0. Elegido en la lista, llena el ancho
+ *  hasta el 400 % (decisión del mantenedor, 2026-12-08). */
 export const WIDTH_CAP_PERCENT = 150;
-export const DEFAULT_ZOOM: Zoom = { mode: 'width' };
+export const DEFAULT_ZOOM: Zoom = { mode: 'width', capped: true };
 
 /** Pasos de Ctrl++ y Ctrl+−: la lista, y el mínimo por debajo. */
 const STEPS: readonly number[] = [MIN_PERCENT, ...PRESETS];
@@ -41,7 +42,9 @@ export function zoomScale(zoom: Zoom, sizes: readonly Size[], view: Size): numbe
   const usableWidth = Math.max(0, view.width - 2 * MARGIN);
   const usableHeight = Math.max(0, view.height - 2 * MARGIN);
   const byWidth = widest > 0 ? usableWidth / widest : 0;
-  if (zoom.mode === 'width') return scaleOf(Math.min(WIDTH_CAP_PERCENT, percentOf(byWidth)));
+  if (zoom.mode === 'width') {
+    return scaleOf(zoom.capped ? Math.min(WIDTH_CAP_PERCENT, percentOf(byWidth)) : percentOf(byWidth));
+  }
   const byHeight = tallest > 0 ? usableHeight / tallest : 0;
   return scaleOf(percentOf(Math.min(byWidth, byHeight)));
 }

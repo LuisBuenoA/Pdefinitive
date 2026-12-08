@@ -28,6 +28,8 @@ percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dunce = "1"
+# SHA-256 del guardado comprobado (spec 001, D-04). MIT OR Apache-2.0; ya estaba en el árbol de Tauri.
+sha2 = "0.11"
 
 [profile.release]
 strip = true

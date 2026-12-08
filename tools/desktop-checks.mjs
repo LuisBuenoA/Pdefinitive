@@ -24,15 +24,23 @@
 //                          la copia empieza desde el principio
 //   mismo-id-movido (F-07) mover una de ellas y abrirla: sustituye a la entrada antigua y abre en su
 //                          posición; la copia sigue en la lista
+//   d04-guardado (CA18)    con el gancho de pruebas (?harness): guardar unos bytes que el motor no
+//                          abre falla con `not_a_pdf` sin llegar a Rust (ni al diálogo) y sin tocar el
+//                          destino; unos válidos lo sustituyen, sin temporales, y se reabren
+//   caida-worker (CA21)    con tres pestañas, el Worker cae con la tercera en curso: las otras dos se
+//                          reabren (leídas otra vez del disco) en su página, su zum y su giro, y la
+//                          tercera muestra el aviso
 // Al terminar no debe quedar ningún pdefinitive.exe.
 // Las funciones que se pasan a `page.evaluate` corren en la WebView2, con sus globales:
 /* global window, document, requestAnimationFrame */
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   statSync,
@@ -66,6 +74,7 @@ const output = resolve(ROOT, option('--output', '.arnes/h1-desktop-checks.json')
 const results = [];
 async function check(name, criteria, run) {
   const t0 = Date.now();
+  console.log(`… ${name}`); // progreso: si algo se cuelga, se sabe dónde
   try {
     const details = (await run()) ?? {};
     results.push({ name, criteria, ok: true, s: (Date.now() - t0) / 1000, details });
@@ -104,8 +113,15 @@ async function invoke(page, command, { args, body, headers } = {}) {
   );
 }
 
+// Con el SHA-256 de los bytes, como lo manda la interfaz (D-04): sin él, Rust no escribe.
 const writeTo = (page, path, bytes) =>
-  invoke(page, 'write_atomic', { body: Array.from(bytes), headers: { 'x-path': encodeURIComponent(path) } });
+  invoke(page, 'write_atomic', {
+    body: Array.from(bytes),
+    headers: {
+      'x-path': encodeURIComponent(path),
+      'x-sha256': createHash('sha256').update(bytes).digest('hex'),
+    },
+  });
 
 const activeTab = (page) => page.getByRole('tab', { selected: true });
 const tabNames = async (page) => (await page.getByRole('tab').allInnerTexts()).map((n) => n.trim());
@@ -450,6 +466,151 @@ async function checks() {
       );
       await until(() => folders().join() === 'c,b', 5000, `recientes: ${folders()}`);
       return { recents: folders(), scroll_top: movedTop, expected: idTop };
+    });
+    await disconnect();
+    for (const app of apps) await shutdown(app);
+
+    // --- D-04 y caída del Worker (tramo 3), con su propia carpeta de datos y el gancho de pruebas ---
+    const t3Data = join(work, 'datos-t3');
+    mkdirSync(t3Data);
+    const [p1, p2, p3] = ['p1.pdf', 'p2.pdf', 'p3.pdf'].map((n) => join(work, n));
+    for (const p of [p1, p2, p3]) copyFileSync(fixture, p);
+    const t3 = await launch({ args: [p1], dataDir: t3Data });
+    apps.push(t3);
+    ({ browser, page } = await connect(t3));
+    await page.locator('[data-page="1"][data-state="painted"]').waitFor({ timeout: 30_000 });
+    // La app se recarga con `?harness` (como en measure-desktop.mjs) y vuelve a abrir p1, el argumento.
+    await page.goto(`${new URL(page.url()).origin}/?harness`, { timeout: 30_000 });
+    await page.waitForFunction(
+      () => !!window.__harness && !!document.querySelector('[data-page="1"][data-state="painted"]'),
+      null,
+      { timeout: 30_000 },
+    );
+    for (const p of [p2, p3]) {
+      const other = await launch({ args: [p], dataDir: t3Data, cdp: false });
+      assert(await waitExit(other, 15_000), 'el segundo lanzamiento no terminó');
+    }
+    await until(async () => (await page.getByRole('tab').count()) === 3, 15_000, 'tres pestañas');
+    await page.locator('[data-page="1"][data-state="painted"]').waitFor({ timeout: 15_000 });
+
+    await check('d04-guardado', 'CA18', async () => {
+      // Solo se sustituye la respuesta del diálogo nativo de «Guardar como» (la orden save_dialog, un
+      // POST a ipc.localhost, como en measure-desktop.mjs): devuelve p2, que llegó por argumento
+      // (D-01 la permite). write_atomic y read_file pasan sin tocar. Cada orden que llega a Rust se
+      // ve en la red.
+      const reached = [];
+      const onRequest = (request) => {
+        const m = /ipc\.localhost\/([\w|:-]+)/.exec(request.url());
+        if (m && request.method() === 'POST') reached.push(m[1]);
+      };
+      page.on('request', onRequest);
+      await page.route(/ipc\.localhost\/save_dialog/, (route) =>
+        route.fulfill({
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'Tauri-Response': 'ok',
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Expose-Headers': 'Tauri-Response',
+          },
+          body: JSON.stringify(p2),
+        }),
+      );
+      try {
+        const before = readFileSync(p2);
+        const bad = await page.evaluate(async () => {
+          try {
+            await window.__harness.platform.saveAs(new TextEncoder().encode('esto no es un PDF'), 'p2.pdf');
+            return { ok: true };
+          } catch (error) {
+            return { ok: false, code: error?.code };
+          }
+        });
+        const badReached = [...reached];
+        assert(!bad.ok && bad.code === 'not_a_pdf', `bytes ilegibles: ${JSON.stringify(bad)}`);
+        assert(
+          !badReached.some((c) => c === 'save_dialog' || c === 'write_atomic'),
+          `llegó a Rust: ${badReached}`,
+        );
+        assert(readFileSync(p2).equals(before), 'p2.pdf cambió con unos bytes ilegibles');
+
+        reached.length = 0;
+        const good = await page.evaluate(async (path) => {
+          const { engine, platform, tabs } = window.__harness;
+          const id = tabs().find((t) => t.name === 'p2.pdf').docId;
+          await engine.createHighlight(id, 0, [{ left: 72, bottom: 715, right: 330, top: 770 }], {
+            r: 255,
+            g: 220,
+            b: 0,
+            opacity: 0.5,
+          });
+          const bytes = await engine.save(id, { incremental: true });
+          const ok = await platform.saveAs(bytes, 'p2.pdf');
+          const reread = new Uint8Array(await window.__TAURI_INTERNALS__.invoke('read_file', { path }));
+          const rereadBytes = reread.length; // open() se lleva el búfer al Worker
+          const reopened = await engine.open(reread);
+          const annotations = await engine.annotations(reopened.id, 0);
+          await engine.close(reopened.id);
+          return { ok, saved: bytes.length, reread: rereadBytes, annotations };
+        }, p2);
+        const goodReached = reached.filter((c) => c === 'save_dialog' || c === 'write_atomic');
+        assert(good.ok === true, `guardar: ${JSON.stringify(good)}`);
+        assert(goodReached.join() === 'save_dialog,write_atomic', `órdenes: ${goodReached}`);
+        assert(
+          statSync(p2).size === good.saved && good.reread === good.saved,
+          `en disco: ${JSON.stringify(good)}`,
+        );
+        assert(
+          JSON.stringify(good.annotations) === JSON.stringify([{ subtype: 'Highlight' }]),
+          `al reabrir: ${JSON.stringify(good.annotations)}`,
+        );
+        const temps = readdirSync(work).filter((n) => n.endsWith('.tmp'));
+        assert(temps.length === 0, `temporales: ${temps}`);
+        return { bad, bad_reached: badReached, good, good_reached: goodReached };
+      } finally {
+        page.off('request', onRequest);
+        await page.unroute(/ipc\.localhost\/save_dialog/);
+      }
+    });
+
+    await check('caida-worker', 'CA21', async () => {
+      const tab = (name) => page.getByRole('tab', { name, exact: true });
+      // p1: página 3 a 150 %; p2: girada a la derecha; p3: la activa, en curso al caer.
+      await tab('p1.pdf').click();
+      await page.locator('[data-page="1"][data-state="painted"]').waitFor({ timeout: 15_000 });
+      await zoomTo150(page);
+      await scrollToPage(page, 3, 25);
+      await tab('p2.pdf').click();
+      await page.locator('[data-page="1"][data-state="painted"]').waitFor({ timeout: 15_000 });
+      await page.locator('.viewer').focus();
+      await page.keyboard.press('r');
+      await page.locator('.viewer[data-rotation="90"]').waitFor({ timeout: 5000 });
+      await tab('p3.pdf').click();
+      await page.locator('[data-page="1"][data-state="painted"]').waitFor({ timeout: 15_000 });
+      const busy = await page.evaluate(() => window.__harness.tabs().find((t) => t.name === 'p3.pdf').docId);
+      await page.evaluate((id) => window.__harness.killWorker(id, 300), busy);
+      await page.locator('[role="alert"]', { hasText: 'p3.pdf' }).waitFor({ timeout: 15_000 });
+      const after = await until(
+        async () => {
+          const list = await page.evaluate(() => window.__harness.tabs());
+          return list.map((t) => t.status).join() === 'open,open,failed' && list;
+        },
+        15_000,
+        'p1 y p2 no se reabrieron',
+      );
+      assert(
+        after[0].page === 2 && after[0].zoom?.mode === 'percent' && after[0].zoom.percent === 150,
+        `p1: ${JSON.stringify(after[0])}`,
+      );
+      assert(after[1].rotation === 90, `p2: ${JSON.stringify(after[1])}`);
+      await tab('p1.pdf').click();
+      await page.locator('[data-page="3"][data-state="painted"]').waitFor({ timeout: 15_000 });
+      assert(ZOOM_150.test(await zoomText(page)), `zum de p1: ${await zoomText(page)}`);
+      await tab('p2.pdf').click();
+      await page.locator('.viewer[data-rotation="90"] [data-page="1"][data-state="painted"]').waitFor({
+        timeout: 15_000,
+      });
+      return { tabs: after };
     });
   } finally {
     await disconnect();

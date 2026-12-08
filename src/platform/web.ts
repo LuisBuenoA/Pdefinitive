@@ -14,7 +14,14 @@ import {
   type RecentFile,
   type Settings,
 } from './appdata';
-import { ReadError, notYetImplemented, type OpenedFile, type Platform } from './platform';
+import {
+  ReadError,
+  checkedSave,
+  notYetImplemented,
+  type OpenedFile,
+  type Platform,
+  type VerifyPdf,
+} from './platform';
 import { externalUrl } from './external';
 
 /** Un <input type="file"> nuevo en cada elección, en el documento mientras dura. Firefox no abre otro
@@ -126,7 +133,7 @@ async function load(file: File): Promise<OpenedFile> {
   return { ...facts, data, ref: file };
 }
 
-export function createWebPlatform(): Platform {
+export function createWebPlatform({ verify }: { verify: VerifyPdf }): Platform {
   const platform: Platform = {
     kind: 'web',
     ...notYetImplemented,
@@ -202,6 +209,7 @@ export function createWebPlatform(): Platform {
       // En la web, la interfaz guarda con `visibilitychange` y `pagehide`.
     },
     async saveAs(data, suggestedName) {
+      await checkedSave(data, verify); // D-04: nunca se descargan unos bytes que no abren
       const url = URL.createObjectURL(new Blob([data.slice()], { type: 'application/pdf' }));
       const link = document.createElement('a');
       link.href = url;

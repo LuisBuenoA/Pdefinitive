@@ -122,6 +122,21 @@ export interface PageLink {
   target: LinkTarget;
 }
 
+/** Una coincidencia de la búsqueda (F-04): su página (desde 0) y sus cajas en la página mostrada,
+ *  una por tramo de línea. */
+export interface SearchMatch {
+  page: number;
+  areas: Area[];
+}
+
+/** Un trozo de texto de una página, en orden de lectura, con su caja en la página mostrada (F-05).
+ *  `newline`: empieza una línea nueva respecto al trozo anterior. */
+export interface TextRun {
+  text: string;
+  area: Area;
+  newline: boolean;
+}
+
 export type ErrorCode =
   | 'format' // el fichero no es un PDF legible
   | 'password' // falta la contraseña o no es correcta
@@ -130,6 +145,7 @@ export type ErrorCode =
   | 'page' // número de página fuera de rango o página ilegible
   | 'operation' // PDFium rechazó la operación
   | 'cancelled' // la petición quedó obsoleta
+  | 'not_a_pdf' // D-04: los bytes que se iban a guardar no abren como PDF
   | 'engine_crashed' // el Worker murió; se reinicia solo
   | 'unknown';
 
@@ -155,10 +171,28 @@ export interface Operations {
   // `priority: 'low'`: se atiende cuando no queda ninguna otra petición en la cola (la baja
   // resolución de las páginas que dejan de verse, tasks.md «Pintado a zum alto»).
   // `rotation` y `clip`: el giro de la vista y una tesela (tasks.md «Pintado a zum alto»).
+  // `invert`: los colores de la página invertidos (F-08, tasks.md «Invertir páginas»).
   render: [
-    { id: DocumentId; page: number; scale: number; priority?: 'low'; rotation?: Rotation; clip?: Clip },
+    {
+      id: DocumentId;
+      page: number;
+      scale: number;
+      priority?: 'low';
+      rotation?: Rotation;
+      clip?: Clip;
+      invert?: boolean;
+    },
     RenderedPage,
   ];
+  // Coincidencias de las páginas [from, to) (F-04): la interfaz pide tramos y cancela al cambiar el
+  // texto (tasks.md, «Búsqueda sin acentos»).
+  search: [{ id: DocumentId; query: string; from: number; to: number }, SearchMatch[]];
+  textRuns: [{ id: DocumentId; page: number }, TextRun[]];
+  // Abre y cierra unos bytes sin dejar ningún documento: D-04, antes de mandarlos a guardar.
+  verify: [{ data: ArrayBuffer }, void];
+  // Solo para el gancho de pruebas (CA21): ocupa el Worker un rato con ese documento y lo hace caer
+  // por el mismo camino que un fallo de PDFium.
+  crash: [{ id: DocumentId; afterMs: number }, void];
   createHighlight: [{ id: DocumentId; page: number; rects: Rect[]; color: Color }, void];
   annotations: [{ id: DocumentId; page: number }, Annotation[]];
   outline: [{ id: DocumentId }, OutlineItem[]];
@@ -186,4 +220,5 @@ export type WorkerResponse =
   | { type: 'ready' }
   | { type: 'ok'; num: number; result: unknown }
   | { type: 'error'; num: number; error: SerializedError }
-  | { type: 'crashed'; error: SerializedError };
+  // `num`: la petición que se estaba atendiendo al caer, si se sabe (F-06: su documento no se reabre).
+  | { type: 'crashed'; error: SerializedError; num?: number };

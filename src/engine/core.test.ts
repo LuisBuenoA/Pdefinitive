@@ -4,7 +4,15 @@ import { join } from 'node:path';
 import { beforeAll, describe, expect, test } from 'vitest';
 import { init } from '@embedpdf/pdfium';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { FIXED_IDS, FIXTURE_PASSWORD, INDEX_XYZ_TOP, linkRect } from '../../tools/generate-fixtures.mjs';
+import {
+  FIXED_IDS,
+  FIXTURE_PASSWORD,
+  INDEX_XYZ_TOP,
+  KNOWN_LINE,
+  TEXT_COUNTS,
+  TEXT_LINES,
+  linkRect,
+} from '../../tools/generate-fixtures.mjs';
 import { Core, subtypeName, type RgbaBitmap } from './core';
 import { EngineError, type OutlineItem } from './protocol';
 
@@ -319,6 +327,166 @@ describe('engine core', () => {
     });
     expect(core.links(id, 1)).toEqual([]);
     core.close(id);
+  });
+
+  test('search: «busqueda» finds every form; «año» finds año and AÑO, «ano» none (T-29, CA8)', () => {
+    const { id, pageCount } = core.open(readFixture('texto.pdf'));
+    const count = (query: string) => core.search(id, query, 0, pageCount).length;
+    expect(count('busqueda')).toBe(TEXT_COUNTS.busqueda);
+    expect(count('BÚSQUEDA')).toBe(TEXT_COUNTS.busqueda);
+    expect(count('año')).toBe(TEXT_COUNTS.año);
+    expect(count('AÑO')).toBe(TEXT_COUNTS.año);
+    expect(count('ano')).toBe(0);
+    expect(count('pinguino')).toBe(TEXT_COUNTS.pinguino);
+    expect(count('   ')).toBe(0);
+    // Por tramos: la suma de los tramos es el todo, en orden de página.
+    const pages = [0, 1, 2].flatMap((p) => core.search(id, 'busqueda', p, p + 1).map((m) => m.page));
+    expect(pages).toEqual([0, 0, 0, 0, 0, 0, 1, 2]);
+    // Un tramo fuera del documento se recorta.
+    expect(core.search(id, 'busqueda', 2, 99)).toHaveLength(1);
+    core.close(id);
+  });
+
+  test('search: across the end-of-line hyphen and line breaks; boxes fall inside the page (T-29)', () => {
+    const { id } = core.open(readFixture('texto.pdf'));
+    // «bús-⏎queda» y «sigue en la línea» con el salto entre medias.
+    const joined = core.search(id, 'la busqueda sigue', 0, 1);
+    expect(joined).toHaveLength(1);
+    expect(joined[0].areas.length).toBeGreaterThanOrEqual(2); // dos líneas, dos cajas
+    expect(core.search(id, 'detras. en minusculas', 0, 1)).toHaveLength(1);
+    for (const match of core.search(id, 'busqueda', 0, 3)) {
+      for (const a of match.areas) {
+        expect(a.left).toBeGreaterThanOrEqual(0);
+        expect(a.right).toBeLessThanOrEqual(1);
+        expect(a.top).toBeGreaterThanOrEqual(0);
+        expect(a.bottom).toBeLessThanOrEqual(1);
+        expect(a.right).toBeGreaterThan(a.left);
+        expect(a.bottom).toBeGreaterThan(a.top);
+      }
+    }
+    // La primera «Búsqueda» de la página 1, en la línea de altura 716 (puntos desde abajo).
+    const first = core.search(id, 'busqueda', 0, 1)[0].areas[0];
+    const y = (841.89 - 716) / 841.89;
+    expect(first.top).toBeLessThan(y);
+    expect(first.bottom).toBeGreaterThan(y - 0.005);
+    core.close(id);
+  });
+
+  test('search: a PDF without text gives no matches (T-29)', () => {
+    const { id } = core.open(readFixture('sin-texto.pdf'));
+    expect(core.search(id, 'a', 0, 1)).toEqual([]);
+    expect(core.textRuns(id, 0)).toEqual([]);
+    core.close(id);
+  });
+
+  test('text runs: the known line comes out whole, in its place, in reading order (T-31, CA9)', () => {
+    const { id } = core.open(readFixture('texto.pdf'));
+    const runs = core.textRuns(id, 0);
+    const known = runs.find((r) => r.text === KNOWN_LINE);
+    expect(known, runs.map((r) => r.text).join(' | ')).toBeDefined();
+    const y = (841.89 - TEXT_LINES[0][1][0]) / 841.89; // línea base, desde arriba
+    expect(known!.area.top).toBeLessThan(y);
+    expect(known!.area.bottom).toBeGreaterThan(y - 0.01);
+    expect(known!.area.left).toBeCloseTo(72 / 595.28, 2);
+    // Orden de lectura: las líneas, de arriba abajo, cada una empezando línea.
+    const tops = runs.filter((r) => r.newline).map((r) => r.area.top);
+    expect(tops).toEqual([...tops].sort((a, b) => a - b));
+    expect(runs[0].text).toBe(TEXT_LINES[0][0][1]);
+    expect(runs.at(-1)!.text).toBe(TEXT_LINES[0].at(-1)![1]);
+    // La palabra partida conserva su guion al copiar.
+    expect(runs.map((r) => r.text)).toContain(TEXT_LINES[0][6][1]);
+    core.close(id);
+  });
+
+  test('render with invert: white becomes black and the reverse; alpha stays (F-08)', () => {
+    const { id } = core.open(readFixture('texto.pdf'));
+    const plain = core.render(id, 0, 0.5);
+    const inverted = core.render(id, 0, 0.5, undefined, { invert: true });
+    expect(inverted.width).toBe(plain.width);
+    for (let i = 0; i < plain.pixels.length; i += 997 * 4) {
+      expect(inverted.pixels[i]).toBe(255 - plain.pixels[i]);
+      expect(inverted.pixels[i + 1]).toBe(255 - plain.pixels[i + 1]);
+      expect(inverted.pixels[i + 2]).toBe(255 - plain.pixels[i + 2]);
+      expect(inverted.pixels[i + 3]).toBe(255);
+    }
+    expect(Array.from(inverted.pixels.subarray(0, 4))).toEqual([0, 0, 0, 255]); // esquina: blanco → negro
+    core.close(id);
+  });
+
+  test('verify: valid bytes open and close without leaving a document; others are not_a_pdf (D-04)', () => {
+    core.verify(readFixture('texto.pdf'));
+    core.verify(readFixture('contrasena.pdf')); // cifrado, pero un PDF
+    expect(codeOf(() => core.verify(readFixture('corrupto.pdf')))).toBe('not_a_pdf');
+    expect(codeOf(() => core.verify(new Uint8Array()))).toBe('not_a_pdf');
+    expect(codeOf(() => core.verify(new TextEncoder().encode('no es un PDF')))).toBe('not_a_pdf');
+    // Ningún documento quedó abierto: el siguiente id es el siguiente de verdad.
+    const a = core.open(readFixture('texto.pdf')).id;
+    const b = core.open(readFixture('texto.pdf')).id;
+    expect(b).toBe(a + 1);
+    core.close(a);
+    core.close(b);
+  });
+
+  test.skipIf(!existsSync(THOUSAND_PAGES))('search: the whole 1,000-page PDF in chunks of 25 pages', () => {
+    const { id, pageCount } = core.open(new Uint8Array(readFileSync(THOUSAND_PAGES)));
+    const t0 = performance.now();
+    let found = 0;
+    let firstMs = Infinity;
+    for (let from = 0; from < pageCount; from += 25) {
+      found += core.search(id, 'que', from, from + 25).length;
+      if (found > 0 && firstMs === Infinity) firstMs = performance.now() - t0;
+    }
+    const totalMs = performance.now() - t0;
+    expect(found).toBeGreaterThan(1000);
+    expect(firstMs).toBeLessThan(500);
+    expect(totalMs).toBeLessThan(10_000);
+    // La segunda vez, con el texto ya en caché, cuesta mucho menos.
+    const t1 = performance.now();
+    for (let from = 0; from < pageCount; from += 25) core.search(id, 'molino', from, from + 25);
+    expect(performance.now() - t1).toBeLessThan(totalMs);
+    core.close(id);
+  });
+
+  test('search: an encrypted document opened with its password (the search reopens it)', () => {
+    const { id, pageCount } = core.open(readFixture('contrasena.pdf'), FIXTURE_PASSWORD);
+    expect(core.search(id, 'contraseña', 0, pageCount)).toHaveLength(2);
+    expect(core.search(id, 'contrasena', 0, pageCount)).toHaveLength(0);
+    core.close(id);
+  });
+
+  test('search reads the pages in a document of its own, closed after each chunk: the one of the view never loads them (memory, tramo 3)', async () => {
+    // Lo que PDFium lee de una página se queda en su documento hasta cerrarlo. Leídas las 1.000 en
+    // el de la vista, la memoria del motor (que no se devuelve) quedaba troceada y en alta densidad
+    // crecía 33 MB para siempre: lo mide test:memoria sobre la app; aquí, el mecanismo.
+    const path = createRequire(import.meta.url).resolve('@embedpdf/pdfium/pdfium.wasm');
+    const module = await init({ wasmBinary: readFileSync(path).buffer as ArrayBuffer });
+    const fns = module as unknown as Record<string, (...args: unknown[]) => number>;
+    const opened: number[] = [];
+    const closed: number[] = [];
+    const loadedIn: number[] = [];
+    const spy = (name: string, record: (result: number, args: unknown[]) => void) => {
+      const original = fns[name];
+      fns[name] = (...args: unknown[]) => {
+        const result = original(...args);
+        record(result, args);
+        return result;
+      };
+    };
+    spy('FPDF_LoadMemDocument', (doc) => opened.push(doc));
+    spy('FPDF_CloseDocument', (_, [doc]) => closed.push(doc as number));
+    spy('FPDF_LoadPage', (_, [doc]) => loadedIn.push(doc as number));
+    const own = new Core(module);
+    const { id, pageCount } = own.open(readFixture('texto.pdf'));
+    const view = opened[0];
+    expect(own.search(id, 'busqueda', 0, pageCount)).toHaveLength(TEXT_COUNTS.busqueda);
+    expect(loadedIn.length).toBeGreaterThan(0);
+    expect(loadedIn).not.toContain(view);
+    const forSearch = opened.slice(1);
+    expect(forSearch.length).toBeGreaterThan(0);
+    expect(closed).toEqual(forSearch);
+    own.render(id, 0, 0.5); // la vista sí carga en el suyo
+    expect(loadedIn.at(-1)).toBe(view);
+    own.close(id);
   });
 
   test.skipIf(!existsSync(THOUSAND_PAGES))('opens the 1,000-page PDF from the corpus', () => {

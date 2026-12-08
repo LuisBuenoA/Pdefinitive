@@ -76,25 +76,36 @@ Se pinta una base de cada página con un tope de resolución y, a zum alto, tese
   - se piden unos 50 ms después de parar el desplazamiento o el zum, primero las que se ven; las obsoletas se cancelan y todas se descartan al cambiar de escala o de giro. El margen se decide al parar: si se pidiera al empezar a desplazarse, las del margen de la vista anterior ocuparían el Worker justo antes de las nuevas. Con 100 ms y ese defecto, a 400 % con `devicePixelRatio` 1,5 la zona tardaba 384 ms; con 50 ms y el margen al parar, 126–220 ms en 20 pasadas de las cuatro combinaciones de CA4 (Chromium, dos workers);
   - mientras hay teselas, la base ampliada va con prioridad baja en el Worker: primero se pintan las teselas;
   - como mucho 300 ms después de parar, la zona visible coincide píxel a píxel con el render directo del motor a esa escala, sin costuras: cada tesela cae en píxel de dispositivo entero, mide exactamente su mapa de bits y coincide píxel a píxel con el render del motor de su región (CA4);
-  - PDFium no es invariante a la traslación: el mismo punto, con otro origen de mapa de bits, sale con ±1–2 niveles de diferencia en los bordes suavizados. Por eso «sin costuras» se comprueba así: las teselas de la zona visible la cubren entera, sin huecos ni solapes, y juntas quedan a 2 niveles como mucho de un único render de la zona entera.
+  - PDFium no es invariante a la traslación: el mismo punto, con otro origen de mapa de bits, sale con ±1–2 niveles de diferencia en los bordes suavizados. Por eso «sin costuras» se comprueba así (spec, CA4, cambio del 2026-12-08): las teselas de la zona visible la cubren entera, sin huecos ni solapes, y juntas quedan a 2 niveles o menos (de 255) de un único render de la zona entera.
 - **Presupuesto:** base de 8,5 MP como mucho por página a resolución completa (las visibles y, al desplazarse, la siguiente), 1 MP por cada otra página montada (≤ 10 en el DOM), más teselas que cubren como mucho dos veces la pantalla. En reposo, solo las visibles; con teselas, solo las de la zona visible y la base a 1 MP. No depende del zum ni del documento (RNF-03).
 - **Memoria del tramo 2** (objetivo de diseño: reposo en alta-densidad ≤ 370 MB con el panel de miniaturas plegado y abierto; CA5: a 400 %, con el panel abierto y recorrido, pico < 700 y reposo a 60 s < 400). Medido sobre el build de release, enchufado; reposo tras el primer recorrido y reposo final, a 60 s:
   - alta-densidad, panel plegado: 318 y 314 MB;
   - alta-densidad, panel abierto: 366 y 361 MB. El `outline` y el fondo de cada miniatura se pintaban encima de su lienzo y cada una sumaba una capa con teselas (árbol de capas por CDP). Con borde y fondo como capas de un solo color, como las páginas: 355 y 350 MB;
   - CA5 en alta-densidad, antes de la palanca: 430 y 427 MB, por encima de 400. Con la base al tope de las dos visibles (2 × 8,5 MP) y las teselas de la zona visible encima. Con la palanca (en reposo, la base de las páginas con teselas a 1 MP): 381 y 376 MB. El resto de las medidas de CA5, en `changelog.md`.
+- **Memoria del tramo 3** (decisión del mantenedor, 2026-12-08: el modo noche y la búsqueda no suben el reposo de alta-densidad por encima de 370 MB). Medido con `--night-search que` (páginas invertidas y 2.188 coincidencias, resaltadas en casi todas las páginas), sobre el build de release y enchufado:
+  - antes de buscar en un documento aparte («Búsqueda sin acentos», punto 8): el renderer quedaba 40 MB por encima del de sin búsqueda (169 frente a 129), porque la memoria WASM del motor crecía de 38 a 71 MB al desplazarse después de buscar. Con el documento aparte: 136;
+  - el 2026-12-08 el PC tenía un monitor externo como pantalla principal, conectado a la GPU dedicada (NVIDIA): Windows le da esa GPU a la WebView2, y su proceso GPU ocupa unos 110 MB más que en la integrada con la app vacía (295 frente a 174 MB, a escala 2). Las medidas de los tramos 1 y 2 se hicieron en la pantalla del portátil, con la integrada. Para comparar, `measure-desktop.mjs --low-power-gpu` (diagnóstico, fuera de `test:memoria`) lleva la WebView2 a la integrada: la app vacía vuelve a 174 MB (181 en el tramo 1);
+  - alta-densidad con modo noche y búsqueda, en la integrada: reposo tras el primer recorrido y final, 336 y 338 MB (319 en el tramo 2 sin ellos); picos 605, 588 y 584. En la dedicada (la del monitor externo): 568 y 513 MB, y sin modo noche ni búsqueda, 422 y 448: la diferencia es del adaptador, no del código.
+  - Cierre de H1 (2026-12-08, misma build de release). `pnpm test:memoria`, en la dedicada:
+    - alta-densidad: reposos de 462 y 488 MB (+6 %) y picos de 751, 631 y 686. Falla los 370 MB, los 400, el pico de 700 y el +5 %. El renderer queda en 140 y 138 MB, por debajo de los 141 de recién abierto. El proceso GPU pasa de 263 a 292 MB, con 527 en el pico: el exceso y el crecimiento son suyos;
+    - pc (ahora el monitor externo, a `devicePixelRatio` 1): reposos de 278 y 278 MB y pico de 344; pasa.
+
+    Con `--low-power-gpu`, alta-densidad en la integrada: reposos de 331 y 330 MB (−0,3 %), picos de 543, 551 y 547, renderer de 134 y 133 y GPU de 137 y 137; pasa todas las reglas. Qué adaptador mide `test:memoria` queda para el mantenedor.
 - **Límites de WebKit:** ningún canvas pasa de 4.096 px de lado ni de 16.777.216 px de área. Es el límite de Safari en iOS, el más estricto de WebKit, y vale también para la fase móvil.
 - **Contrato del motor:** `render` admite una región (un rectángulo en píxeles de dispositivo) y un giro (0, 90, 180 o 270). Es una ampliación compatible del contrato de ADR-002 y ADR-007.
   - En PDFium, `FPDF_RenderPageBitmap` sobre un mapa de bits del tamaño de la región, con la página desplazada (origen negativo) y su giro. No `FPDF_RenderPageBitmapWithMatrix`: trunca a entero el tamaño de la página en su matriz, y la tesela no coincidía con la página entera.
   - Cada tesela se pinta con 64 px de más por la izquierda y por arriba (si los hay) y se recorta. Sin ese margen, los glifos que cruzan el borde izquierdo o superior de la tesela salían distintos, hasta 136 niveles; con él, ninguna diferencia pasa de 2 niveles en los fixtures y el corpus, a escalas de 1,7 a 10,67 y con los cuatro giros. Cuesta un 13 % más por tesela.
 - **Enlaces:** el motor da, de cada enlace, su caja en la página mostrada (fracciones, con su /Rotate y su caja ya aplicados) y su destino, su URI o, en las demás acciones, solo su tipo. La interfaz solo crea elemento para los internos y para los `http`, `https` y `mailto` que pasan la política (`src/platform/external.ts`); los demás no se pueden pulsar.
-- **Zum:** «ajustar al ancho» no pasa del 150 %, también si se elige en la lista, como en H0: es el modo con que se abre, y el botón muestra «Ancho» en los dos casos. Ctrl++ y Ctrl+− van al porcentaje siguiente o anterior de la lista desde el zum efectivo; la rueda multiplica el zum por e^(−0,002 × píxeles).
+- **Zum:** el tope del 150 % de «ajustar al ancho» solo se aplica al abrir (decisión del mantenedor, 2026-12-08). El zum de apertura es `{ mode: 'width', capped: true }`, que no pasa del 150 %; elegido en la lista, «ajustar al ancho» es `{ mode: 'width' }` y llena el ancho hasta el 400 %. Los dos se guardan así en recientes, y el botón muestra «Ancho» en los dos casos. Ctrl++ y Ctrl+− van al porcentaje siguiente o anterior de la lista desde el zum efectivo; la rueda multiplica el zum por e^(−0,002 × píxeles).
 
 ### Suite y medida
 - **`pnpm test`** (≤ 8 min en el PC del mantenedor; CA20 pide < 10): la rápida, build web, Playwright, licencias, build de Tauri y, en Windows, el paso «escritorio»: la fase de escritura de `measure-desktop.mjs` (guardar, red, carpeta de datos) y `desktop-checks.mjs`.
   - Playwright tiene un `globalTimeout` de 420 s, por debajo de los 480 s del paso, y un reporter de cuelgues (`tools/playwright-hang-reporter.mjs`): anota con hora el final de la pasada y la salida, y, si se agota el plazo, lista los tests sin terminar (en la salida y en `.arnes/playwright-pendientes.txt`). La suite registra los procesos de navegador y del webServer que siguen vivos al terminar el paso, y `with-timeout` lista los procesos vivos del árbol antes de matarlo.
+  - Cierre de Playwright (decisión del mantenedor, 2026-12-08): cuando el reporter ya ha dado por terminados todos los tests (`.arnes/playwright-resultado.json`, con su resultado), si Playwright no sale en 20 s, la suite mata el árbol, registra el nombre y la línea de órdenes de cada proceso que quedaba y toma el resultado del reporte. Los procesos de navegador que ya estaban vivos antes del paso se listan aparte: no son de esta pasada.
 - **`pnpm test:memoria`** (solo Windows, al cerrar cada tramo, después de la suite; unos 9 min, 10 como mucho): `tools/memoria.mjs` lanza la fase de rendimiento de `measure-desktop.mjs` sobre el build de release en dos configuraciones, cada una con plazo:
   - **pc**: la pantalla del PC, donde Windows abra la ventana. Primera página y tres recorridos del PDF de 1.005 páginas entero: ida, reposo, vuelta e ida, y otro reposo.
   - **alta-densidad**: `--scale 2` y un área de cliente de 2.880 × 1.800 px de dispositivo (1.440 × 900 px CSS), aunque no quepa en la pantalla. Los mismos recorridos y reposos, hasta la página 300. Es WebView2 a escala 2: representa Windows con pantallas 4K o al 200 %, no el Mac, que usa WKWebView y aquí no se puede medir.
+    - Desde el tramo 3, con el modo noche y una búsqueda activos (`--night-search que`: páginas invertidas y resaltados en casi todas). El modo noche y la búsqueda no pueden subir su reposo final a 60 s por encima de 370 MB (decisión del mantenedor, 2026-12-08): `memoria.mjs` falla si lo pasa.
   - Las mismas reglas en las dos. En cada reposo, sin tocar nada, se mide a 20 s y a 60 s del último desplazamiento. Falla si algún pico llega a 700 MB, si el reposo final a 60 s llega a 400 MB o si supera al reposo tras el primer recorrido en más de un 5 % (RNF-03: la memoria no crece con recorridos repetidos).
     - Por qué en reposo: una fuga se ve ahí, porque lo que no se libera sigue ocupando a los 60 s.
     - Los picos de ida y de vuelta varían por ruido: dependen de en qué momento cae la muestra (cada 2 s) y de cuánto guarda en ese instante la caché del motor web. En alta densidad, el pico del tercer recorrido llegó a quedar un 6–7 % por encima del segundo sin que el reposo creciera.
@@ -109,7 +120,7 @@ Se pinta una base de cada página con un tope de resolución y, a zum alto, tese
   - CA2 de H0: el recorrido entero del PDF de 1.005 páginas, solo en Chromium (y en WebView2, con `pnpm test:memoria`); en Firefox y WebKit, las primeras 200 páginas.
 
 ### Búsqueda sin acentos (en el Worker)
-1. **Texto de cada página:** se extrae con `FPDFText_LoadPage`, `FPDFText_CountChars` y `FPDFText_GetUnicode`.
+1. **Texto de cada página:** se extrae con `FPDFText_LoadPage`, `FPDFText_CountChars` y `FPDFText_GetText`, de una vez (una unidad UTF-16 por carácter, comprobado en `texto.pdf`; el PDF de 1.005 páginas entero, en unos 460 ms). Si la longitud no cuadra (caracteres fuera del plano básico), carácter a carácter con `FPDFText_GetUnicode`.
    - Se extrae la primera vez que se busca en esa página.
    - Se guarda en caché por documento: solo el texto normalizado, unos 3 MB para 1.000 páginas. La caché se libera al cerrar el documento.
 2. **Normalización, carácter a carácter:**
@@ -120,27 +131,46 @@ Se pinta una base de cada página con un tope de resolución y, a zum alto, tese
    - Una tabla lleva cada posición del texto normalizado a su carácter de PDFium. Se reconstruye solo en las páginas con coincidencias.
 3. **Espacios y guiones:**
    - todo tramo de espacios, saltos de línea o espacios generados (`FPDFText_IsGenerated`) cuenta como un solo espacio;
-   - un guion de fin de línea (`FPDFText_IsHyphen`) seguido de salto desaparece, así que «bús-⏎queda» encuentra «búsqueda».
+   - un guion de fin de línea desaparece, así que «bús-⏎queda» encuentra «búsqueda». PDFium ya une las dos líneas: deja en lugar del guion y el salto un U+FFFE (o U+0002) marcado con `FPDFText_IsHyphen`, sin salto detrás; ese carácter es el que se quita. Al copiar, vuelve a ser «-».
 4. **Búsqueda:** la consulta se normaliza igual. Se busca con `indexOf`, sin solapes.
 5. **Resultado:** cada coincidencia da un rango de caracteres de PDFium. Sus rectángulos salen de `FPDFText_CountRects` y `FPDFText_GetRect`, en puntos de la página.
 6. **Protocolo:** `search({ id, query, from, to })` devuelve las coincidencias de las páginas `[from, to)`.
    - La interfaz pide tramos de 25 páginas, empezando por la página actual y dando la vuelta.
    - Cambiar el texto deja de pedir tramos y cancela el que está en curso, con la cancelación que ya existe.
    - El protocolo sigue siendo de una petición y una respuesta: no hace falta un canal de flujo.
+   - Cada coincidencia trae sus cajas en la página mostrada (fracciones, como los enlaces). La primera que llega pasa a ser la actual y se lleva a la vista; las de antes de la página actual, que llegan al final, no la cambian.
+7. **Resaltados:** un `div` por caja, de un solo color translúcido (amarillo al 55 %, la actual naranja al 65 %, con `color-mix` sobre los tokens de la maqueta) y `will-change: transform`: son capas de un solo color, como el borde y el fondo de la página, y no obligan a pintar teselas sobre el lienzo. Sin `mix-blend-mode`: fundir con el lienzo pediría una superficie del tamaño de la página.
+8. **Documento aparte:** cada tramo lee sus páginas en un segundo documento de PDFium sobre los mismos bytes (sin copiarlos), abierto con la misma contraseña y cerrado al acabar el tramo. Lo que PDFium lee de una página (diccionarios, flujos, fuentes) se queda en su documento hasta cerrarlo; leídas las 1.005 en el de la vista, la memoria del motor, que el WASM no devuelve, quedaba troceada y el siguiente mapa de bits de 31 MB ya no cabía: en alta densidad, 33 MB más para siempre (memoria WASM de 38 a 71 MB, medida por CDP en el Worker). Con el documento aparte se queda en 38 MB. La búsqueda lee el fichero tal como se abrió: cuando H4 cambie páginas en memoria, hay que revisarlo.
+9. **Medida:** en el PDF de 1.000 páginas, «dulcinea» (primera aparición en la página 65), con el documento aparte y un solo worker de Playwright: primer resultado en 47–70 ms y búsqueda entera en 0,64–0,94 s según el navegador, con el hueco máximo entre fotogramas en 84 ms (WebKit) y 17 ms (Chromium, Firefox). En la pasada completa, con tres navegadores a la vez: 26–170 ms, 1,3–1,8 s y 148 ms.
 
 ### Invertir páginas
 La inversión se hace en el Worker, al pintar (opción `invert` de `render`), y no con un filtro CSS:
 - H0 ya vio en WebKit que los efectos sobre canvas grandes cuestan al desplazarse;
 - así, los resaltados y la selección, que son capas del DOM, conservan sus colores.
 
-Al cambiar la opción se vuelven a pintar las páginas montadas, que nunca son más de 10.
+Al cambiar la opción se vuelven a pintar las páginas montadas, que nunca son más de 10, sus teselas y las miniaturas del panel, que también se invierten. Mientras llega el mapa de bits invertido, el fondo de la página es negro y no blanco.
+
+### Selección y copia
+- La capa de texto es un `div` por página montada, en el espacio de la página sin girar y girado entero con `transform`: sigue el zum y el giro. Cada `TextRun` es un `span` de texto transparente, con la altura de su caja como tamaño de letra y estirado con `scaleX` hasta su ancho (medido una vez con `measureText`). Se pide a la página cuando ya está pintada, para no retrasar la primera.
+- La selección es la nativa, con el azul translúcido de la maqueta (`::selection`). El texto que se copia lo arma la app desde la selección (`selection.ts`): un salto de línea entre líneas y entre páginas, un espacio entre trozos de la misma línea. Así es igual en los tres navegadores, que serializan cada uno a su manera los trozos posicionados. Ctrl+C es el copiar nativo, con ese texto en el evento `copy`; «Copiar» usa `navigator.clipboard.writeText` y, si no lo deja el navegador, el copiar nativo.
+- La pastilla «Copiar» aparece sobre la primera línea de la selección (o debajo de la última si no cabe), sigue a la selección al desplazarse y no se lleva el foco ni la selección al pulsarla.
+- Capas: la capa de texto sale como capa propia del tamaño de la página, pero el texto transparente no ocupa teselas; en alta densidad cuesta unos 7 MB (cc del renderer), medido con y sin ella.
+
+### Guardado comprobado (D-04)
+- `Platform.saveAs` comprueba primero con el motor que los bytes abren (`verify`, que abre y cierra sin dejar documento; uno cifrado cuenta como PDF) y calcula su SHA-256 con `crypto.subtle`, antes de abrir el diálogo: unos bytes que no abren dan `not_a_pdf` sin llegar a Rust. La web, antes de descargar, hace la misma comprobación.
+- Rust (`write_atomic`) lee el hash de la cabecera `x-sha256` después de comprobar la ruta (D-01 sigue fallando antes que nada); sin un hash válido no escribe. Escribe el temporal, lo vuelca a disco, lo relee y compara su SHA-256; si no coincide, borra el temporal, deja el destino intacto y da `integrity`. Lo que escribe la propia app (ajustes, recientes) pasa por la misma relectura, con el hash de sus bytes.
+
+### Caída del Worker (P5)
+- El motor sabe el documento de cada petición pendiente. El Worker, al caer dentro de una petición, manda su número: ese documento es el que estaba en curso. Si muere sin avisar (`onerror`), cuentan como en curso todos los que tenían peticiones pendientes.
+- La app guarda en cada pestaña el `OpenedFile` (para `reopen`) y, si la tenía, la contraseña. La pestaña en curso queda con el aviso en su área; las demás muestran «Abriendo…» y vuelven con un documento nuevo del motor, en su posición, su zum y su giro. Una búsqueda que se cortó sigue desde donde estaba la pestaña.
+- El gancho `killWorker(docId)` pide al Worker una operación `crash` sobre ese documento: espera un poco y lanza un `WebAssembly.RuntimeError`, el mismo camino que un fallo de PDFium.
 
 ### Fixtures nuevos
 Los genera `tools/generate-fixtures.mjs` con pdf-lib, de forma determinista y con un `/ID` fijo en `trailerInfo`.
 - **`fixtures/contrasena.pdf`:** dos páginas, cifradas con el gestor estándar V4/R4 AESV2 de 128 bits.
   - Contraseña de usuario `pdefinitive`; la de propietario es otra.
   - pdf-lib no cifra: el script cifra en sitio cadenas y flujos con `node:crypto` (ISO 32000-1 §7.6), con IV derivado del número de objeto para que el resultado sea determinista.
-- **`fixtures/indice.pdf`:** 12 páginas.
+- **`fixtures/indice.pdf`:** 12 páginas, y en la 1 un enlace interno a la 12 (desde el tramo 3: el recorrido de CA16 usa el índice, la miniatura y el enlace en el mismo documento).
   - Índice de tres niveles («Capítulo 1» › «1.1» › «1.1.1»…).
   - Un marcador con destino `/XYZ` a una altura concreta de la página 7.
   - Un marcador sin destino.
@@ -179,8 +209,10 @@ Los genera `tools/generate-fixtures.mjs` con pdf-lib, de forma determinista y co
 ### Gancho de pruebas (`?harness`)
 Se amplía con:
 - `killWorker(docId)` (T-35);
-- la lectura de la posición guardada y de los ajustes (T-13, T-33);
-- el documento de la pestaña activa.
+- la lectura de la posición guardada (T-13);
+- el documento de la pestaña activa;
+- `tabs()` con el estado, la página, el zum y el giro de cada pestaña, y `search()` con la búsqueda de la activa (T-30, T-35).
+Los ajustes de CA13 se comprueban por la interfaz (el menú y la recarga), sin el gancho.
 
 D-03 sigue en pie: el gancho no puede llegar al binario que se publique (antes de H5).
 

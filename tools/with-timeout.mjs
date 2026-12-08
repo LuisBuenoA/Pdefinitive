@@ -119,8 +119,12 @@ const quote = (arg) => (/[\s"&|<>^]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"`
 /**
  * Lanza `command` con plazo. Resuelve `{ code, timedOut }`; con `timedOut`, el código es 124.
  * Con `output`, la salida estándar y la de errores van enteras a ese fichero.
+ *
+ * Con `watch`, cada `everyMs` llama a `check(pid)`. Si devuelve `{ code, reason }`, la orden ya no
+ * hace falta (terminó su trabajo y no sale): se escriben los procesos vivos del árbol, más los que
+ * dé `extra()`, se mata el árbol y se resuelve `{ code, timedOut: false, cutShort: reason }`.
  */
-export function runWithTimeout({ seconds, command, output, cwd = process.cwd(), env = process.env }) {
+export function runWithTimeout({ seconds, command, output, cwd = process.cwd(), env = process.env, watch }) {
   return new Promise((resolvePromise) => {
     let fd = null;
     if (output) {
@@ -143,6 +147,25 @@ export function runWithTimeout({ seconds, command, output, cwd = process.cwd(), 
           stdio: fd === null ? 'inherit' : ['ignore', fd, fd],
         });
     let timedOut = false;
+    let verdict = null;
+    const watcher =
+      watch &&
+      setInterval(() => {
+        if (verdict || timedOut) return;
+        const v = watch.check(child.pid);
+        if (!v) return;
+        verdict = v;
+        const report = [
+          '',
+          `with-timeout: ${v.reason} (${new Date().toISOString()}). Procesos vivos del árbol:`,
+          ...describeTree(child.pid),
+          ...(watch.extra?.() ?? []),
+          '',
+        ].join('\n');
+        if (fd !== null) writeSync(fd, report);
+        process.stderr.write(report);
+        killTree(child.pid);
+      }, watch.everyMs ?? 1000);
     const timer = setTimeout(() => {
       timedOut = true;
       const report = [
@@ -162,9 +185,12 @@ export function runWithTimeout({ seconds, command, output, cwd = process.cwd(), 
     process.once('SIGINT', onInterrupt);
     const finish = (code) => {
       clearTimeout(timer);
+      clearInterval(watcher);
       process.removeListener('SIGINT', onInterrupt);
       if (fd !== null) closeSync(fd);
-      resolvePromise({ code: timedOut ? TIMEOUT_EXIT_CODE : (code ?? 1), timedOut });
+      if (verdict && !timedOut)
+        resolvePromise({ code: verdict.code, timedOut: false, cutShort: verdict.reason });
+      else resolvePromise({ code: timedOut ? TIMEOUT_EXIT_CODE : (code ?? 1), timedOut });
     };
     child.on('error', () => finish(127));
     child.on('exit', (code) => finish(code));

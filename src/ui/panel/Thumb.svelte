@@ -15,6 +15,7 @@
     index,
     size,
     rotation,
+    invert = false,
     top,
     width,
     height,
@@ -28,6 +29,7 @@
     /** Tamaño de la página en puntos, sin el giro de la vista. */
     size: Size;
     rotation: Rotation;
+    invert?: boolean;
     /** Caja de la miniatura en px CSS (thumbs.ts). */
     top: number;
     width: number;
@@ -48,7 +50,7 @@
     const scale = (width / shown.width) * dpr;
     const controller = new AbortController();
     painted = false;
-    engine.render(id, index, scale, { signal: controller.signal, priority: 'low', rotation }).then(
+    engine.render(id, index, scale, { signal: controller.signal, priority: 'low', rotation, invert }).then(
       (rendered) => {
         if (controller.signal.aborted) return engine.recycle(rendered.pixels);
         canvas.width = rendered.width;

@@ -5,6 +5,7 @@
 > **Cambios tras aprobarla** (el arquitecto con el mantenedor):
 > - 2026-12-03: la ñ en F-04 y CA8, y la raya de la pestaña activa en «Aspecto».
 > - 2026-12-07: CA4 pide también la nitidez por encima del tope de la base: la zona visible, píxel a píxel con el motor y sin costuras entre teselas, como mucho 300 ms después de parar.
+> - 2026-12-08: CA4 escribe la tolerancia de las teselas tal como se comprueba: cada tesela, píxel a píxel con el render de su región; la zona visible, cubierta sin huecos ni solapes y a 2 niveles o menos (de 255) de un render único, porque PDFium no es invariante a la traslación.
 
 ## Objetivo
 Leer uno o varios PDF con comodidad, igual en la web y en el escritorio:
@@ -242,7 +243,12 @@ El mantenedor revisó y aprobó la maqueta el 2026-12-03 (brief §5).
 - **CA4 (F-02):**
   - Con ajustar al ancho, ajustar a la página, 100 %, un porcentaje escrito, Ctrl++ / Ctrl+− y Ctrl+rueda, la página se pinta del tamaño esperado (± 1 px), y la que estaba en el centro de la vista sigue en el centro.
   - Con devicePixelRatio 1, 1,5 y 2 (emulado), el lienzo de la página tiene tamaño CSS × devicePixelRatio píxeles (± 1) y su contenido coincide píxel a píxel con el render directo del motor a esa escala. Vale por debajo del tope de la base que fija `tasks.md` (8,5 MP y 4.096 px de lado por página), que la vista por defecto (ajustar al ancho, hasta 150 %) no alcanza con devicePixelRatio de hasta 2 en A4 ni en Carta; por encima, el lienzo se queda en el tope.
-  - Por encima del tope de la base, como mucho 300 ms después de parar el desplazamiento o el zum, la zona visible coincide píxel a píxel con el render directo del motor a esa escala, con las teselas sin costuras. Se comprueba en Chromium a 300 % y 400 %, con devicePixelRatio 1,5 y 2.
+  - Por encima del tope de la base, como mucho 300 ms después de parar el desplazamiento o el zum, la zona visible está cubierta de teselas nítidas:
+    - cada tesela coincide píxel a píxel con el render directo del motor de su región, a esa escala;
+    - juntas cubren la zona visible sin huecos ni solapes;
+    - y quedan a 2 niveles o menos (de 255) de un render único de la zona entera, porque PDFium no es invariante a la traslación: el mismo punto, con otro origen de mapa de bits, sale con ±1–2 niveles en los bordes suavizados.
+
+    Se comprueba en Chromium a 300 % y 400 %, con devicePixelRatio 1,5 y 2.
   - Girar la vista pone la página apaisada; cuatro giros la dejan como estaba.
   - En el PDF de 1.000 páginas, Ctrl+G con 500 deja arriba la página 500. Un número fuera de rango no mueve la vista.
   - «Página n de N» aparece al desplazarse y se recoge al parar.

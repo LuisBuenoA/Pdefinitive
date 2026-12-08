@@ -11,13 +11,13 @@ import { bitmapSize, type Size } from '../../engine/engine';
 
 export const MARGIN = 16; // px alrededor del documento
 export const GAP = 12; // px entre páginas
-// Ajustar al ancho, sin pasar del 150 % (spec): 100 % = 4/3 px CSS por punto, así que 2 px por punto.
+// Ajustar al ancho al abrir, sin pasar del 150 % (spec): 100 % = 4/3 px CSS por punto, así que 2 px por punto.
 // Es la escala si no se da otra; los modos de zum están en zoom.ts.
 export const MAX_SCALE = 2;
 export const MAX_PAGES_IN_DOM = 10;
 export const RESERVE_PAGES = 1; // por cada lado de las visibles
-// Tope del mapa de bits de cada página (tasks.md, «Pintado a zum alto»). Ajustar al ancho (hasta
-// 150 %) no lo alcanza con devicePixelRatio de hasta 2 en A4 ni en Carta: lo más grande, un A4 a
+// Tope del mapa de bits de cada página (tasks.md, «Pintado a zum alto»). La vista con que se abre (ajustar al
+// ancho, hasta 150 %) no lo alcanza con devicePixelRatio de hasta 2 en A4 ni en Carta: lo más grande, un A4 a
 // 150 % con devicePixelRatio 2, mide 2.381 × 3.368 px (8,02 MP). Por encima, la página se ve
 // ampliada; las teselas nítidas llegan con T-20.
 export const MAX_BASE_PIXELS = 8_500_000;

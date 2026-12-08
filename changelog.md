@@ -1,5 +1,70 @@
 # Changelog
 
+## 2026-12-08 — H1, tramo 3: Buscar, seleccionar, modo noche y robustez (F-04, F-05, F-08, D-04, D-05, P5; T-28 a T-37) y cierre de H1
+
+**Hecho.**
+- Ajustes del tramo 2 (decisiones del mantenedor):
+  - CA4 escribe la tolerancia de las teselas tal como se comprueba. Va en los cambios posteriores a la aprobación de la spec;
+  - «ajustar al ancho» solo se para en el 150 % al abrir; elegido en la lista o en el menú, llena el ancho hasta el 400 %. Hay un test con la ventana ancha (`view.spec.ts`);
+  - cierre de Playwright: si no sale 20 s después de que el reporter dé por terminados todos los tests, la suite mata el árbol, lista cada proceso que quedaba con su línea de órdenes y toma el resultado del reporte.
+- Búsqueda (F-04), en el Worker, con su barra en la cabecera (`src/engine/text.ts`, `src/ui/search/`):
+  - sin acentos, protegiendo la ñ y la Ñ;
+  - une los guiones de fin de línea;
+  - va por tramos de 25 páginas desde la actual y se puede cancelar;
+  - resalta la coincidencia actual en naranja y las demás en amarillo;
+  - cada pestaña conserva su búsqueda.
+
+  Cada tramo lee sus páginas en un documento aparte de PDFium, cerrado al acabar: buscando en el documento de la vista, la memoria del motor quedaba troceada (de 38 a 71 MB de WASM).
+- Selección y copia (F-05): una capa de texto por página con la selección nativa. El texto copiado lo arma la app, igual en los tres navegadores. La pastilla «Copiar» es oscura y va sobre la selección.
+- Modo noche (F-08): Sistema | Claro | Oscuro en el menú, más el interruptor «Invertir páginas». La inversión se hace en el Worker al pintar, también en las teselas y las miniaturas. Los atajos T e I solo funcionan con el foco en el área de lectura. Las dos opciones se guardan en los ajustes.
+- Guardado comprobado (D-04):
+  - antes del diálogo, el motor comprueba que los bytes abren y se calcula su SHA-256;
+  - después, `write_atomic` escribe el temporal, lo vuelca a disco, lo relee y compara el hash antes de renombrar;
+  - si algo falla, el destino queda intacto, no queda temporal y la orden da su error propio (`not_a_pdf`, `integrity`).
+- Caída del Worker (P5): el motor sabe qué documento estaba en curso. Esa pestaña muestra el aviso; las demás se reabren en su página, su zum y su giro. El gancho de pruebas tiene `killWorker`.
+- CA19 (D-05): `tools/linux-check.mjs` maneja la app de escritorio en WSLg por WebDriver (tauri-driver y WebKitWebDriver). Es una comprobación puntual, fuera de la suite.
+- Recorrido de CA16 (`tests/e2e/h1.spec.ts`), en Chromium, Firefox y WebKit. Ejecuta cada acción de la tabla de atajos con el suyo (CA14) y falla si alguna queda sin usar. `indice.pdf` tiene ahora, en la página 1, un enlace interno a la 12.
+- `desktop-checks.mjs`: `d04-guardado` (CA18) y `caida-worker` (CA21). La página de la app se espera con plazo: el puerto de CDP responde antes de que la WebView2 tenga su página.
+- `measure-desktop.mjs`: `--night-search` (lo usa alta-densidad desde este tramo) y `--low-power-gpu` (diagnóstico). `memoria.mjs` falla si el reposo final de alta-densidad pasa de 370 MB.
+- ADR-004 pasa a ACEPTADA: CA12 y CA13 pasan (decisión del mantenedor).
+- Dependencias nuevas: `sha2` 0.11 (Rust; MIT OR Apache-2.0), que ya estaba en el árbol de Tauri. Ninguna de JS.
+- WSL: borrada la copia `~/pdef-ca19`. Quedan Rust (`~/.cargo`), Node 24 y los paquetes de Tauri.
+
+**Probado.** Todo enchufado.
+- `pnpm test:rapido`: 209/209. `cargo test`: 20/20 (CA17, CA18 y CA22).
+- Búsqueda en el PDF de 1.000 páginas, «dulcinea», 18 coincidencias (primer resultado / total / hueco máximo entre fotogramas):
+  - con un solo worker de Playwright: Chromium 50 ms / 0,64 s / 17 ms, Firefox 70 ms / 0,93 s / 17 ms, WebKit 47 ms / 0,94 s / 84 ms;
+  - en la pasada completa, con los tres a la vez: 43 ms / 1,27 s / 33 ms, 170 ms / 1,81 s / 38 ms y 26 ms / 1,29 s / 148 ms.
+- CA19, en WSL Ubuntu-24.04 (WSLg, WebKitGTK):
+  - primera página a 340 ms de abrir (433 ms desde el arranque, 969 ms desde el lanzamiento);
+  - las 1.005 páginas recorridas, todas pintadas, con 4 como mucho en el DOM;
+  - instancia única: el segundo lanzamiento sale con 0 en 336 ms y deja dos pestañas y un solo proceso;
+  - guardado con un Highlight (1.208.612 bytes) y reabierto con la anotación;
+  - ningún proceso vivo al terminar.
+- `pnpm test`:
+  - la primera pasada falló, en 416 s, con 7,6 GB libres. En Firefox, el recorrido de CA16 miró las pestañas antes de que llegara la nueva; ahora espera a que lleguen. Playwright no salió: quedaba vivo el `WebKitWebProcess` de Playwright para Windows. La suite mató el árbol y tomó el resultado del reporte;
+  - la segunda falló, en 512 s, con 7,2 GB libres:
+    - en WebKit, `search.spec` esperó 180 s a pulsar una pestaña. La página respondía, pero no volvió a componer un fotograma;
+    - en el escritorio, `datos-corruptos` buscó la página de la app antes de que existiera. Corregido con la espera;
+  - la tercera, con 7,3 GB libres: todo OK en 384 s. Playwright tardó 251 s (162 OK y 18 saltados, sin procesos vivos) y el escritorio pasó 15/15.
+- `pnpm test:memoria`, con 7,3 GB libres: FALLO en 547 s, en alta-densidad. Es la GPU dedicada: el monitor externo es la pantalla principal y va conectado a la NVIDIA. La misma build en la integrada (`--low-power-gpu`) pasa. El desglose está en `tasks.md`, «Memoria del tramo 3».
+
+  | Medida | Configuración | Picos 1/2/3 | Reposo 1 / final | Renderer | GPU (reposo final) |
+  |---|---|---|---|---|---|
+  | `test:memoria` (NVIDIA) | pc, dpr 1 | 335 / 336 / 344 | 278 / 278 (+0 %) | 113 | 107 |
+  | `test:memoria` (NVIDIA) | alta-densidad | 751 / 631 / 686 | 462 / 488 (+6 %) | 138 | 292 |
+  | `--low-power-gpu` (Intel) | alta-densidad | 543 / 551 / 547 | 331 / 330 (−0,3 %) | 133 | 137 |
+
+**Queda abierto.**
+- Memoria: decide el mantenedor qué adaptador mide `test:memoria` con el monitor externo en la NVIDIA. Con la dedicada, alta-densidad no cumple ni los 370 ni los 400 MB, ni el pico de 700, ni el +5 %. El renderer no crece; lo que crece es el proceso GPU.
+- WebKit de Playwright para Windows:
+  - en una de tres pasadas dejó vivo un `WebKitWebProcess` al cerrar; la suite lo resuelve con el plazo de 20 s;
+  - en otra, una página dejó de componer fotogramas.
+
+  Ninguno de los dos se reprodujo al repetir. Pasar WebKit solo a la CI de Linux cambia la spec: lo decide el mantenedor.
+- A mano: revisión visual de la búsqueda, la selección y el modo noche; copiar y pegar en otra app (Bloc de notas, Word) en la web y en el escritorio; soltar un PDF desde el Explorador (CA2).
+- El guardado incremental tras recorrer las 1.005 páginas casi duplica el fichero (de 612.604 a 1.208.612 bytes): para H2 (F-11).
+
 ## 2026-12-07 — H1, tramo 2: Ver y navegar (F-02, F-03; T-16 a T-27)
 
 **Hecho.**

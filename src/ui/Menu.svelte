@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import type { ThemeSetting } from '../platform/appdata';
   import type { RecentFile } from '../platform/platform';
   import { t } from './i18n/i18n.svelte';
   import type { KeyLabel } from './shortcuts';
@@ -9,6 +10,11 @@
     openKey,
     closeKey,
     viewKeys,
+    nightKeys,
+    theme,
+    invert,
+    ontheme,
+    oninvert,
     canClose,
     onshow,
     onopen,
@@ -23,6 +29,13 @@
     closeKey: KeyLabel;
     /** Atajos del grupo de la vista. */
     viewKeys: { goToPage: KeyLabel; togglePanel: KeyLabel; rotateRight: KeyLabel; rotateLeft: KeyLabel };
+    /** Atajos del modo noche (F-08). */
+    nightKeys: { theme: KeyLabel; invert: KeyLabel };
+    theme: ThemeSetting;
+    invert: boolean;
+    /** Tema e invertir no cierran el menú: se ve el cambio. */
+    ontheme: (theme: ThemeSetting) => void;
+    oninvert: () => void;
     /** Hay un documento abierto: la vista y cerrar pestaña se pueden usar. */
     canClose: boolean;
     /** El menú se va a abrir: momento de refrescar los recientes. */
@@ -47,7 +60,7 @@
     container
       ? Array.from(
           container.querySelectorAll<HTMLButtonElement>(
-            ':scope > [role="menuitem"], :scope > [role="none"] > [role="menuitem"]',
+            ':scope > [role^="menuitem"], :scope > [role="none"] > [role="menuitem"], :scope > [role="group"] > [role^="menuitem"]',
           ),
         ).filter((b) => !b.disabled)
       : [];
@@ -125,9 +138,17 @@
   function onWindowPointerDown(event: PointerEvent) {
     if (expanded && !root.contains(event.target as Node)) hide(false);
   }
+
+  /** Esc cierra el menú aunque el foco no esté en él: WebKit no enfoca un botón al pulsarlo, y tras
+   *  elegir el tema o invertir (que no cierran el menú) el foco sigue fuera. */
+  function onWindowKeyDown(event: KeyboardEvent) {
+    if (!expanded || event.key !== 'Escape' || event.defaultPrevented) return;
+    event.preventDefault();
+    hide(true);
+  }
 </script>
 
-<svelte:window onpointerdown={onWindowPointerDown} />
+<svelte:window onpointerdown={onWindowPointerDown} onkeydown={onWindowKeyDown} />
 
 <div class="menu-root" bind:this={root}>
   <button
@@ -214,6 +235,38 @@
         onclick={() => run(() => onrotate(-1))}
       >
         <span>{t('menu.rotate_left')}</span><kbd>{viewKeys.rotateLeft.text}</kbd>
+      </button>
+      <div role="separator"></div>
+      <!-- Tema (Sistema | Claro | Oscuro, control segmentado) e Invertir páginas (interruptor). -->
+      <div class="theme-row" role="group" aria-labelledby="menu-theme-label">
+        <span id="menu-theme-label" class="theme-label" title={nightKeys.theme.text}>{t('menu.theme')}</span>
+        {#each ['system', 'light', 'dark'] as const as value, k (value)}
+          <button
+            type="button"
+            role="menuitemradio"
+            class="segment"
+            class:first={k === 0}
+            aria-checked={theme === value}
+            aria-keyshortcuts={value === 'system' ? undefined : nightKeys.theme.aria}
+            onclick={() => ontheme(value)}
+          >
+            {t(`menu.theme_${value}`)}
+          </button>
+        {/each}
+      </div>
+      <button
+        type="button"
+        role="menuitemcheckbox"
+        class="switch-item"
+        aria-checked={invert}
+        aria-keyshortcuts={nightKeys.invert.aria}
+        onclick={oninvert}
+      >
+        <span>{t('menu.invert')}</span>
+        <span class="switch-end">
+          <kbd>{nightKeys.invert.text}</kbd>
+          <span class="switch" class:on={invert} aria-hidden="true"><i></i></span>
+        </span>
       </button>
       <div role="separator"></div>
       <button
@@ -311,5 +364,87 @@
     height: 1px;
     margin: 4px 0;
     background: var(--border);
+  }
+  [role='menuitemcheckbox'] {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.5rem;
+    padding: 0.4rem 0.6rem;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    white-space: nowrap;
+  }
+  [role='menuitemcheckbox']:hover,
+  [role='menuitemcheckbox']:focus-visible {
+    background: var(--reading);
+    outline: none;
+  }
+  /* Control segmentado del tema: tres botones pegados, el elegido con el fondo de acento. */
+  .theme-row {
+    display: flex;
+    align-items: center;
+    padding: 0.3rem 0.6rem;
+  }
+  .theme-label {
+    flex: 1;
+    padding-right: 1rem;
+  }
+  .segment {
+    padding: 0.2rem 0.55rem;
+    border: 1px solid var(--border);
+    border-left-width: 0;
+    border-radius: 0;
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+  }
+  .segment.first {
+    border-left-width: 1px;
+    border-radius: 4px 0 0 4px;
+  }
+  .segment:last-child {
+    border-radius: 0 4px 4px 0;
+  }
+  .segment[aria-checked='true'] {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--surface);
+  }
+  .segment:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .switch-end {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+  }
+  /* Interruptor: una pista con su botón, a la derecha cuando está activo. */
+  .switch {
+    position: relative;
+    width: 28px;
+    height: 16px;
+    border-radius: 8px;
+    background: var(--border);
+  }
+  .switch i {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--surface);
+  }
+  .switch.on {
+    background: var(--accent);
+  }
+  .switch.on i {
+    left: 14px;
   }
 </style>

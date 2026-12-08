@@ -9,7 +9,15 @@
     type Rotation,
     type Size,
   } from '../engine/engine';
-  import { documentIdentity, restoreFor, sameDocumentElsewhere, type Zoom } from '../platform/appdata';
+  import {
+    DEFAULT_SETTINGS,
+    documentIdentity,
+    restoreFor,
+    sameDocumentElsewhere,
+    type Settings,
+    type ThemeSetting,
+    type Zoom,
+  } from '../platform/appdata';
   import { externalUrl } from '../platform/external';
   import { ReadError, type OpenedFile, type Platform, type RecentFile } from '../platform/platform';
   import EmptyScreen from './EmptyScreen.svelte';
@@ -21,6 +29,9 @@
   import SidePanel, { type PanelView } from './panel/SidePanel.svelte';
   import PasswordDialog from './PasswordDialog.svelte';
   import { createDebouncedSaver } from './position';
+  import SearchBox from './search/SearchBox.svelte';
+  import { stepMatch } from './search/search';
+  import { TabSearch } from './search/state.svelte';
   import { isMac, keyLabel, matchShortcut } from './shortcuts';
   import {
     EMPTY_TABS,
@@ -58,6 +69,13 @@
     place: Place | null;
     /** Zum y giro de la pestaña (F-02, F-06): estado reactivo, la vista los sigue. */
     view: { zoom: Zoom; rotation: Rotation };
+    /** Su búsqueda (F-04, F-06). */
+    search: TabSearch;
+    /** Para reabrirlo si cae el motor (F-06): releerlo con su adaptador y, si la tenía, su contraseña. */
+    file: OpenedFile;
+    password?: string;
+    /** `reopening`: el motor cayó y se está reabriendo; `failed`: estaba en curso al caer (no se reabre). */
+    status: 'open' | 'reopening' | 'failed';
   }
 
   interface Notice {
@@ -114,6 +132,17 @@
 
   // Tema: el del sistema hasta que lleguen los ajustes guardados (F-08 los cambia desde el menú).
   let stopTheme = applyTheme('system');
+  let settings = $state<Settings>({ ...DEFAULT_SETTINGS });
+  let searchBox = $state<ReturnType<typeof SearchBox>>();
+  const searchKeys = $derived({
+    find: keyLabel('find', platform.kind, i18n.locale, { mac }),
+    next: keyLabel('findNext', platform.kind, i18n.locale, { mac }),
+    previous: keyLabel('findPrevious', platform.kind, i18n.locale, { mac }),
+  });
+  const nightKeys = $derived({
+    theme: keyLabel('toggleTheme', platform.kind, i18n.locale, { mac }),
+    invert: keyLabel('invertPages', platform.kind, i18n.locale, { mac }),
+  });
 
   $effect(() => {
     document.documentElement.lang = i18n.locale;
@@ -188,7 +217,7 @@
   }
 
   /** El documento ya está en el motor: pestaña nueva, en su posición guardada. */
-  async function finishOpen(file: OpenedFile, docId: DocumentId): Promise<void> {
+  async function finishOpen(file: OpenedFile, docId: DocumentId, password?: string): Promise<void> {
     const [sizes, fileId] = await Promise.all([engine.pageSizes(docId), engine.fileId(docId)]);
     const identity = documentIdentity(fileId, file);
     const list = await platform.recentFiles().catch(() => []);
@@ -213,6 +242,10 @@
       identity,
       place: position && { page: position.page, offset: position.offset },
       view,
+      search: new TabSearch(),
+      file,
+      password,
+      status: 'open',
     };
     focusViewer = true;
     tabs = openTab(tabs, tab).tabs;
@@ -267,7 +300,7 @@
     }
     endPassword();
     try {
-      await finishOpen(file, docId);
+      await finishOpen(file, docId, password);
     } catch (error) {
       engine.close(docId).catch(() => {});
       await failed(file, error);
@@ -339,7 +372,8 @@
     }
     saver.flush();
     tabs = closeTab(tabs, uid);
-    engine.close(tab.docId).catch(() => {});
+    tab.search.stop();
+    if (tab.status === 'open') engine.close(tab.docId).catch(() => {});
     void lastSave.then(refreshRecents);
   }
 
@@ -423,6 +457,103 @@
     void backToViewer();
   }
 
+  // --- Buscar (F-04) ---
+
+  /** Página desde la que busca una pestaña: la actual si es la activa; si no, donde se dejó. */
+  const pageOf = (tab: Tab) => (tab === active ? currentPage : (tab.place?.page ?? 0));
+
+  function search(query: string): void {
+    const tab = active;
+    if (!tab || tab.status !== 'open') return;
+    void tab.search.start(engine, tab.docId, query, tab.sizes.length, pageOf(tab), (match) => {
+      if (active === tab) viewer?.showMatch(match);
+    });
+  }
+
+  /** Siguiente (`1`) o anterior (`-1`), con vuelta al principio (Enter, F3 y sus Shift). */
+  function stepSearch(direction: 1 | -1): void {
+    const s = active?.search;
+    if (!s || s.matches.length === 0) return;
+    s.current = stepMatch(s.current, s.matches.length, direction);
+    viewer?.showMatch(s.matches[s.current]);
+  }
+
+  /** Esc: se cierra la búsqueda, se quitan los resaltados y el foco vuelve a la lectura. */
+  function closeSearch(): void {
+    active?.search.reset();
+    void backToViewer();
+  }
+
+  // --- Modo noche (F-08) ---
+
+  function saveSettings(next: Settings): void {
+    settings = next;
+    stopTheme();
+    stopTheme = applyTheme(next.theme);
+    platform.saveSettings($state.snapshot(next)).catch(() => {});
+  }
+
+  function setTheme(theme: ThemeSetting): void {
+    saveSettings({ ...settings, theme });
+  }
+
+  /** T: claro ↔ oscuro; desde Sistema, al contrario del que se ve (tasks.md, tabla de atajos). */
+  function toggleTheme(): void {
+    setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+  }
+
+  function toggleInvert(): void {
+    saveSettings({ ...settings, invertPages: !settings.invertPages });
+  }
+
+  // --- Caída del motor (F-06, P5) ---
+
+  function replaceTab(uid: number, patch: Partial<Tab>): void {
+    tabs = { ...tabs, list: tabs.list.map((t) => (t.uid === uid ? { ...t, ...patch } : t)) };
+  }
+
+  /**
+   * El Worker murió y ya hay otro. La pestaña cuyo documento estaba en curso muestra el aviso y no
+   * se reabre (sin bucles de caídas); las demás se reabren solas en su página, su zum y su giro.
+   */
+  async function recoverFromCrash(suspects: ReadonlySet<DocumentId>): Promise<void> {
+    captureActive();
+    saver.flush();
+    passwordQueue = [];
+    inFlight.clear();
+    opening = [];
+    const lost = tabs.list.filter((t) => t.status === 'open');
+    for (const tab of lost) tab.search.stop();
+    tabs = {
+      ...tabs,
+      list: tabs.list.map((t) =>
+        t.status !== 'open' ? t : { ...t, status: suspects.has(t.docId) ? 'failed' : 'reopening' },
+      ),
+    };
+    for (const tab of lost) {
+      if (suspects.has(tab.docId)) continue;
+      try {
+        const fresh = await platform.reopen(tab.file);
+        const { id } = await engine.open(fresh.data, tab.password);
+        if (!tabs.list.some((t) => t.uid === tab.uid)) {
+          engine.close(id).catch(() => {}); // se cerró mientras se reabría
+          continue;
+        }
+        replaceTab(tab.uid, { docId: id, status: 'open' });
+        // La búsqueda que se cortó sigue desde donde estaba la pestaña.
+        const s = tab.search;
+        if (s.query.trim() !== '' && !s.done) {
+          void s.start(engine, id, s.query, tab.sizes.length, tab.place?.page ?? 0, (match) => {
+            if (active?.uid === tab.uid) viewer?.showMatch(match);
+          });
+        }
+      } catch {
+        replaceTab(tab.uid, { status: 'failed' });
+        notice = { key: 'error.reopen', values: { name: tab.name } };
+      }
+    }
+  }
+
   // --- Teclado (tabla de atajos, T-09) ---
 
   function onKeyDown(event: KeyboardEvent) {
@@ -472,6 +603,27 @@
         event.preventDefault();
         rotate(-1);
         break;
+      // La búsqueda de la app sustituye a la del navegador, que no ve el texto pintado (tasks.md).
+      case 'find':
+        event.preventDefault();
+        searchBox?.focus();
+        break;
+      case 'findNext':
+        event.preventDefault();
+        stepSearch(1);
+        break;
+      case 'findPrevious':
+        event.preventDefault();
+        stepSearch(-1);
+        break;
+      case 'toggleTheme':
+        event.preventDefault();
+        toggleTheme();
+        break;
+      case 'invertPages':
+        event.preventDefault();
+        toggleInvert();
+        break;
     }
   }
 
@@ -486,15 +638,7 @@
   }
 
   onMount(() => {
-    engine.onCrash = () => {
-      // La reapertura automática de las demás pestañas llega con CA21 (tramo 3).
-      saver.cancel();
-      tabs = EMPTY_TABS;
-      passwordQueue = [];
-      inFlight.clear();
-      opening = [];
-      notice = { key: 'error.engine_crashed' };
-    };
+    engine.onCrash = (_, suspects) => void recoverFromCrash(suspects);
     const stopListening = platform.onOpenRequest({
       hover: (value) => (hovering = value),
       file: (file) => void openFile(file),
@@ -509,9 +653,10 @@
     window.addEventListener('pagehide', onPageHide);
 
     platform.readSettings().then(
-      (settings) => {
+      (saved) => {
+        settings = saved;
         stopTheme();
-        stopTheme = applyTheme(settings.theme);
+        stopTheme = applyTheme(saved.theme);
       },
       () => {},
     );
@@ -529,7 +674,23 @@
           engine,
           platform,
           docId: () => active?.docId ?? null,
-          tabs: () => tabs.list.map((t) => ({ docId: t.docId, name: t.name, key: t.key })),
+          tabs: () =>
+            tabs.list.map((t) => ({
+              docId: t.docId,
+              name: t.name,
+              key: t.key,
+              status: t.status,
+              page: t === active ? currentPage : (t.place?.page ?? 0),
+              zoom: $state.snapshot(t.view.zoom),
+              rotation: t.view.rotation,
+            })),
+          search: () => {
+            const s = active?.search;
+            return s ? { query: s.query, count: s.matches.length, current: s.current, done: s.done } : null;
+          },
+          // CA21: una petición lenta sobre ese documento y la caída del Worker por el camino de una real.
+          killWorker: (docId: DocumentId, afterMs = 300) =>
+            engine.crashForTest(docId, afterMs).catch(() => {}),
           savedPosition: async () => {
             const key = active?.key;
             if (!key) return null;
@@ -586,6 +747,19 @@
     </div>
     {#if active}
       {@const tab = active}
+      {#key tab.uid}
+        <SearchBox
+          bind:this={searchBox}
+          query={tab.search.query}
+          current={tab.search.current}
+          total={tab.search.matches.length}
+          done={tab.search.done}
+          keys={searchKeys}
+          oninput={search}
+          onstep={stepSearch}
+          onclose={closeSearch}
+        />
+      {/key}
       <ZoomControl zoom={tab.view.zoom} onchange={(zoom) => setZoom(tab, zoom)} />
     {/if}
     <Menu
@@ -593,6 +767,11 @@
       {openKey}
       {closeKey}
       {viewKeys}
+      {nightKeys}
+      theme={settings.theme}
+      invert={settings.invertPages}
+      ontheme={setTheme}
+      oninvert={toggleInvert}
       canClose={active !== null}
       onshow={refreshRecents}
       onopen={openDialog}
@@ -616,7 +795,15 @@
   {/if}
 
   <main class="main">
-    {#if active}
+    {#if active && active.status !== 'open'}
+      {@const tab = active}
+      <!-- Caída del motor (F-06): la pestaña en curso muestra el aviso; las demás, mientras se reabren. -->
+      {#if tab.status === 'failed'}
+        <div class="tab-failure" role="alert">{t('error.engine_crashed_tab', { name: tab.name })}</div>
+      {:else}
+        <p class="status" role="status">{t('status.opening', { name: tab.name })}</p>
+      {/if}
+    {:else if active}
       {@const tab = active}
       {#if panelOpen}
         <SidePanel
@@ -624,6 +811,7 @@
           id={tab.docId}
           sizes={tab.sizes}
           rotation={tab.view.rotation}
+          invert={settings.invertPages}
           current={currentPage}
           bind:view={panelView}
           onpage={(index) => viewer?.goToPage(index)}
@@ -641,6 +829,9 @@
           rotation={tab.view.rotation}
           initial={tab.place}
           autofocus={takeFocusFlag()}
+          invert={settings.invertPages}
+          matches={tab.search.matches}
+          currentMatch={tab.search.current}
           onpainted={onPainted}
           onposition={(place) => onPosition(tab, place)}
           onzoom={(zoom) => setZoom(tab, zoom)}
@@ -825,6 +1016,15 @@
     border-radius: 999px;
     background: rgb(20 20 20 / 80%);
     color: #fff;
+  }
+  .tab-failure {
+    flex: 1;
+    align-self: flex-start;
+    margin: 2rem;
+    padding: 0.75rem 1rem;
+    border-radius: 6px;
+    background: var(--error-background);
+    color: var(--error-text);
   }
   .drop-hint {
     position: fixed;

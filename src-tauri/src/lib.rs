@@ -144,6 +144,8 @@ enum WriteErrorCode {
     PermissionDenied,
     /// La ruta no la eligió el usuario ni está en recientes (D-01).
     NotAllowed,
+    /// Lo que quedó en el temporal no tiene el SHA-256 que mandó la interfaz (D-04).
+    Integrity,
     Other,
 }
 
@@ -170,8 +172,9 @@ impl std::fmt::Display for WriteError {
 }
 
 /// Escribe los bytes del cuerpo en la ruta de la cabecera `x-path` (codificada como URI) de forma
-/// atómica: temporal junto al destino, volcado a disco y renombrado (constitución §3). Una ruta que
-/// el usuario no eligió falla sin crear ni tocar nada (D-01).
+/// atómica: temporal junto al destino, volcado a disco, releído y comparado con el SHA-256 de la
+/// cabecera `x-sha256` (D-04), y renombrado (constitución §3). Una ruta que el usuario no eligió
+/// falla sin crear ni tocar nada (D-01).
 #[tauri::command]
 async fn write_atomic(request: Request<'_>, state: Shared<'_>) -> Result<(), WriteError> {
     let other = |cause: &str| WriteError {
@@ -189,28 +192,64 @@ async fn write_atomic(request: Request<'_>, state: Shared<'_>) -> Result<(), Wri
     let path = percent_encoding::percent_decode_str(path)
         .decode_utf8()
         .map_err(|e| other(&e.to_string()))?;
+    let sha256 = request.headers().get("x-sha256").and_then(|v| v.to_str().ok());
     let target = lock(&state).check_write(Path::new(path.as_ref()));
-    write_checked(target, data)
+    write_checked(target, data, sha256)
 }
 
-/// Escribe solo si la ruta pasó la lista (D-01); si no, falla sin tocar el disco.
-fn write_checked(target: Result<PathBuf, FileError>, data: &[u8]) -> Result<(), WriteError> {
+/// Escribe solo si la ruta pasó la lista (D-01); si no, falla sin tocar el disco. Sin un SHA-256
+/// válido de los bytes (D-04), tampoco.
+fn write_checked(
+    target: Result<PathBuf, FileError>,
+    data: &[u8],
+    sha256: Option<&str>,
+) -> Result<(), WriteError> {
     let target = target.map_err(|e| WriteError {
         code: WriteErrorCode::NotAllowed,
         detail: e.detail,
     })?;
-    write_atomically(&target, data)
+    let expected = sha256.and_then(parse_sha256).ok_or_else(|| {
+        WriteError::new(
+            WriteErrorCode::Other,
+            &target,
+            "falta la cabecera x-sha256 o no es un SHA-256",
+        )
+    })?;
+    write_atomically_with(&target, data, &expected, |_| Ok(()))
 }
 
+/// Escritura atómica de lo que escribe la propia app (ajustes, recientes): el hash es el de los
+/// mismos bytes, y la relectura comprueba que llegaron enteros al disco.
 pub(crate) fn write_atomically(target: &Path, data: &[u8]) -> Result<(), WriteError> {
-    write_atomically_with(target, data, |_| Ok(()))
+    write_atomically_with(target, data, &sha256(data), |_| Ok(()))
 }
 
-/// `before_rename` recibe el temporal ya escrito y volcado a disco. Solo los tests lo usan,
-/// para simular un fallo justo antes de sustituir el original.
+/// SHA-256 de unos bytes (D-04).
+fn sha256(data: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&Sha256::digest(data));
+    out
+}
+
+/// Un SHA-256 en hexadecimal (64 caracteres), como lo manda la interfaz.
+fn parse_sha256(hex: &str) -> Option<[u8; 32]> {
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// `before_rename` recibe el temporal ya escrito y volcado a disco, antes de releerlo. Solo los
+/// tests lo usan, para simular un fallo o un temporal estropeado justo antes de sustituir el original.
 fn write_atomically_with(
     target: &Path,
     data: &[u8],
+    expected: &[u8; 32],
     before_rename: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> Result<(), WriteError> {
     use WriteErrorCode::*;
@@ -253,8 +292,17 @@ fn write_atomically_with(
             };
             Err(WriteError::new(code, target, e))
         }
-        Ok(()) => std::fs::rename(&temp, target)
-            .map_err(|e| WriteError::new(if in_use(&e) { Locked } else { Other }, target, e)),
+        // D-04: lo que quedó en disco, releído, tiene que ser lo que mandó la interfaz.
+        Ok(()) => match std::fs::read(&temp) {
+            Err(e) => Err(WriteError::new(Other, target, e)),
+            Ok(on_disk) if sha256(&on_disk) != *expected => Err(WriteError::new(
+                Integrity,
+                target,
+                "el temporal no tiene el SHA-256 de los bytes que se mandaron",
+            )),
+            Ok(_) => std::fs::rename(&temp, target)
+                .map_err(|e| WriteError::new(if in_use(&e) { Locked } else { Other }, target, e)),
+        },
     };
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
@@ -499,10 +547,10 @@ mod tests {
         let not_chosen = folder.join("not chosen.pdf");
 
         // Una ruta que el usuario no eligió: falla sin crear ni tocar el fichero, y sin leer nada.
-        let error = write_checked(state.check_write(&not_chosen), b"new").unwrap_err();
+        let error = write_checked(state.check_write(&not_chosen), b"new", Some(&hex(b"new"))).unwrap_err();
         assert_eq!(error.code, WriteErrorCode::NotAllowed);
         assert!(!not_chosen.exists());
-        let error = write_checked(state.check_write(&target), b"new").unwrap_err();
+        let error = write_checked(state.check_write(&target), b"new", Some(&hex(b"new"))).unwrap_err();
         assert_eq!(error.code, WriteErrorCode::NotAllowed);
         assert_eq!(std::fs::read(&target).unwrap(), ORIGINAL);
         let error = read_checked(state.check_read(&target)).unwrap_err();
@@ -514,14 +562,14 @@ mod tests {
         // La misma ruta, abierta como por argumento: se lee y se escribe.
         state.choose_to_open(&target).unwrap();
         assert_eq!(read_checked(state.check_read(&target)).unwrap(), ORIGINAL);
-        write_checked(state.check_write(&target), b"new").unwrap();
+        write_checked(state.check_write(&target), b"new", Some(&hex(b"new"))).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
 
         // Tras reiniciar, la de recientes se sigue leyendo; la otra, no.
         let state = AppState::load(folder.join("data"));
         assert_eq!(read_checked(state.check_read(&target)).unwrap(), b"new");
         assert_eq!(
-            write_checked(state.check_write(&not_chosen), b"x")
+            write_checked(state.check_write(&not_chosen), b"x", Some(&hex(b"x")))
                 .unwrap_err()
                 .code,
             WriteErrorCode::NotAllowed
@@ -539,6 +587,49 @@ mod tests {
         );
     }
 
+    fn hex(data: &[u8]) -> String {
+        sha256(data).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn a_hash_that_does_not_match_leaves_the_target_intact_and_no_temp_file() {
+        // D-04 (CA18): la interfaz mandó el SHA-256 de otros bytes.
+        let (folder, target) = setup("hash-header");
+        let mut state = AppState::load(folder.join("data"));
+        state.choose_to_open(&target).unwrap();
+        let error = write_checked(state.check_write(&target), b"new", Some(&hex(b"other")))
+            .unwrap_err();
+        assert_eq!(error.code, WriteErrorCode::Integrity, "{error}");
+        assert!(serde_json::to_string(&error)
+            .unwrap()
+            .contains(r#""code":"integrity""#));
+        assert_eq!(std::fs::read(&target).unwrap(), ORIGINAL, "destino intacto");
+        let files = || -> Vec<String> { listing(&folder).into_iter().filter(|n| n != "data").collect() };
+        assert_eq!(files(), ["document á.pdf"], "sin temporal");
+        // Sin cabecera, o con una que no es un SHA-256: no se escribe nada.
+        for bad in [None, Some("abc"), Some(&"zz".repeat(32)[..])] {
+            let error = write_checked(state.check_write(&target), b"new", bad).unwrap_err();
+            assert_eq!(error.code, WriteErrorCode::Other, "{error}");
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), ORIGINAL);
+        assert_eq!(files(), ["document á.pdf"]);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_temp_file_spoilt_on_disk_is_deleted_and_the_target_left_intact() {
+        // D-04 (CA18): el hash era el bueno, pero lo que quedó en el temporal no.
+        let (folder, target) = setup("spoilt-temp");
+        let error = write_atomically_with(&target, b"new content", &sha256(b"new content"), |temp| {
+            std::fs::write(temp, b"new c0ntent")
+        })
+        .unwrap_err();
+        assert_eq!(error.code, WriteErrorCode::Integrity, "{error}");
+        assert_eq!(std::fs::read(&target).unwrap(), ORIGINAL, "destino intacto");
+        assert_eq!(listing(&folder), ["document á.pdf"], "sin temporal");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
     #[test]
     fn atomic_write_replaces_and_leaves_no_temp_files() {
         let (folder, target) = setup("replaces");
@@ -552,7 +643,7 @@ mod tests {
     fn failure_between_temp_and_rename_leaves_original_intact() {
         let (folder, target) = setup("failure");
         let mut temp_seen = None;
-        let result = write_atomically_with(&target, b"new content", |temp| {
+        let result = write_atomically_with(&target, b"new content", &sha256(b"new content"), |temp| {
             // El fallo llega con el temporal ya escrito y volcado a disco.
             temp_seen = Some(std::fs::read(temp).unwrap());
             Err(std::io::Error::other("fallo simulado antes de renombrar"))

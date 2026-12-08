@@ -173,12 +173,22 @@ export async function launch({
 export async function connect(app, timeoutMs = 60_000) {
   await waitForCdp(timeoutMs, app.cdpPort);
   const browser = await chromium.connectOverCDP(`http://127.0.0.1:${app.cdpPort}`);
-  const page = browser
-    .contexts()
-    .flatMap((c) => c.pages())
-    .find((p) => APP_URL.test(p.url()));
-  if (!page) throw new Error('no se encontró la página de la app');
-  return { browser, page };
+  return { browser, page: await appPage(browser) };
+}
+
+/** La página de la app. El puerto de CDP responde antes de que la WebView2 tenga su página o de que
+ *  esta llegue a la URL de la app: se espera, con plazo. */
+export async function appPage(browser, timeoutMs = 15_000) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const page = browser
+      .contexts()
+      .flatMap((c) => c.pages())
+      .find((p) => APP_URL.test(p.url()));
+    if (page) return page;
+    if (Date.now() > end) throw new Error('no se encontró la página de la app');
+    await sleep(100);
+  }
 }
 
 // Pantallas (con su escala) y mover la ventana principal de un proceso, por Win32.

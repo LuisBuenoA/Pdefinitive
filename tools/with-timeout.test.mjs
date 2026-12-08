@@ -43,4 +43,38 @@ describe('with-timeout', () => {
     expect(log).toContain('plazo de 3 s agotado');
     expect(log).toMatch(new RegExp(`^\\s+${grandchild} \\(padre \\d+\\) .*setInterval`, 'm'));
   });
+
+  test('a watcher can end it early: the tree is listed and killed, and its verdict is the result', async () => {
+    const file = join(tempDir, 'done.flag');
+    // La orden «termina su trabajo» (escribe la marca) y se queda colgada, como Playwright al cerrar.
+    const script = [
+      `require('node:fs').writeFileSync(${JSON.stringify(file)}, 'ok');`,
+      'setInterval(() => {}, 1000);',
+    ].join(' ');
+    const output = join(tempDir, 'watched.log');
+    let pid = 0;
+    const r = await runWithTimeout({
+      seconds: 60,
+      command: ['node', '-e', script],
+      output,
+      watch: {
+        everyMs: 200,
+        check: (child) => {
+          pid = child;
+          try {
+            readFileSync(file);
+          } catch {
+            return null;
+          }
+          return { code: 0, reason: 'la orden terminó su trabajo y no salió' };
+        },
+      },
+    });
+    expect(r).toEqual({ code: 0, timedOut: false, cutShort: 'la orden terminó su trabajo y no salió' });
+    await new Promise((r) => setTimeout(r, 500));
+    expect(alive(pid)).toBe(false);
+    const log = readFileSync(output, 'utf8');
+    expect(log).toContain('la orden terminó su trabajo y no salió');
+    expect(log).toMatch(/^\s+\d+ \(padre \d+\) .*setInterval/m);
+  });
 });
